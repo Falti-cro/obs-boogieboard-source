@@ -1,8 +1,1 @@
-{
-  "name": "obs-light-fx",
-  "displayName": "Light FX",
-  "version": "0.3.0",
-  "author": "Falti-cro",
-  "website": "https://github.com/Falti-cro/obs-light-fx",
-  "email": ""
-}
+{"name":"obs-boogieboard-source","displayName":"Boogieboard","version":"0.1.0","author":"Falti-cro","website":"https://github.com/Falti-cro/obs-boogieboard-source","email":""}

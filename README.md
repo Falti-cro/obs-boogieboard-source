@@ -1,32 +1,15 @@
-# BoogieBoard Source
+# Boogieboard Source (experimental 0.1.0)
 
-A native OBS Studio source to directly connect BoogieBoard Sync.
+Native OBS Studio input source compatible with Windows x64 / OBS 28.1.2 SDK. Add **Boogieboard** to a scene; it renders a 2000×1376 transparent ink canvas directly (no Window Capture).
 
-**Minimum supported OBS Studio version:** 28.1.2  
-**Platform:** Windows x64  
-**Language:** C++17
+## Test with mouse
+Right-click the source → Interact. Draw with left mouse; 1–9 set pressure even during a stroke. B/R/G/U/W change ink color; S saves transparent PNG, C clears. Global source-specific color, clear and save hotkeys are available in OBS Settings. Brush settings are shared for every input: arc-length resampling, smoothed positions/pressure, quadratic hand stabilization, elliptical directional nib, contour polish, taper, and antialiasing and supersampling. 2× recommended; 4× is used on pen-up and export, 2× while drawing.
 
-## Calligraphy controls
+## Bluetooth test
+Pair Boogie Board Sync with Windows first, fully exit VDC (including tray), then open the source's properties and click Connect Bluetooth. The code targets the custom HID-over-SPP RFCOMM service, not an assumed COM-port channel. Leave address blank for a single already-paired device named Sync, or provide its MAC if needed. A worker thread decodes manufacturer-framed capture reports; OBS log reports connection status. The Capture command changes the device's runtime mode; on disconnect the adapter requests file mode and closes the socket. It does not erase, save hardware files, change firmware, or install drivers. Physical erase-completed reports optionally clear the software canvas; PC save hotkey is independent of hardware save. Calibrate hardware pressure and coordinates in real hardware tests.
 
-- Native OBS colour picker
-- Adjustable spotlight position, radius, softness and intensity
-- Independent opacity control
-- Normal, Additive and Screen blend modes
-- Mouse interaction callbacks for repositioning the spotlight
+## Shared input contract
+`ink::Sample` = normalized x, y, pressure (0..1), monotonic milliseconds, pen down, origin. Every input adapter feeds `ink::Document::push()` using the same normalized event. `syncproto::usb_report()` is a fixture-level USB HID parser only: real Windows USB HID transport and its calibration are pending hardware validation. No USB driver or feature command is sent by this build. The Bluetooth implementation follows the manufacturer's public Android SDK and has parser/reference tests; runtime validation on a Windows board is outstanding.
 
-## Build requirements
-
-- Windows 10/11 x64
-- Visual Studio 2022 C++ toolchain
-- CMake 3.20+
-- OBS Studio 28.1.2 source checkout and generated build SDK
-- Inno Setup 6 for installer packaging
-
-GitHub Actions builds the plugin and packages it without external inference runtimes or AI models.
-
-## Packages
-
-- OBS-Light-FX-vX.Y.Z.zip — portable OBS plugin package
-- Light-FX-Setup-vX.Y.Z.exe — Windows installer
-
-See the repository licence file for the plugin licence.
+## Build
+GitHub Actions uses the existing 28.1.2 Windows SDK source and binary/dependency cache keys from this repository's former Light FX workflow. Light FX remains in Git history only. Builds produce manual DLL/data ZIP and separate setup ZIP; no automatic release or tag.

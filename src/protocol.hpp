@@ -1,0 +1,34 @@
+#pragma once
+#include "ink.hpp"
+#include <cstdint>
+#include <functional>
+#include <vector>
+namespace syncproto {
+// Wire format derived from Kent Displays' MIT-licensed Android SDK:
+// https://github.com/kent-displays/boogie-board-sync-sdk-android
+inline uint16_t crc(const uint8_t*p,size_t n){uint16_t val=0xffff;for(size_t i=0;i<n;++i){val^=p[i];for(int j=0;j<8;++j)val=(val&1)?uint16_t((val>>1)^0x8408):uint16_t(val>>1);}return val;}
+inline std::vector<uint8_t> frame(const std::vector<uint8_t>&p){std::vector<uint8_t> out{0xc0};for(auto b:p){if(b==0xc0){out.push_back(0xdb);out.push_back(0xdc);}else if(b==0xdb){out.push_back(0xdb);out.push_back(0xdd);}else out.push_back(b);}auto c=crc(p.data(),p.size());out.push_back(uint8_t(c));out.push_back(uint8_t(c>>8));out.push_back(0xc0);return out;}
+inline std::vector<uint8_t> mode(uint8_t m){return frame({0,0x53,0x05,0x05,0,m});}
+struct Report {uint16_t x=0,y=0,pressure=0;uint8_t flags=0;};
+inline uint16_t le(const uint8_t*p){return uint16_t(p[0]|(uint16_t(p[1])<<8));}
+inline Report payload(const uint8_t*p){return {le(p),le(p+2),le(p+4),p[6]};}
+inline ink::Sample normalize(Report r,ink::Origin src,double t,double maxPressure=255,double maxX=20280,double maxY=13942){return {ink::clamp(r.x/maxX,0,1),ink::clamp(r.y/maxY,0,1),ink::clamp(r.pressure/maxPressure,0,1),t,(r.flags&1)!=0,src};}
+class Decoder{
+ std::vector<uint8_t> buf;bool active=false,esc=false,invalid=false;
+public:
+ uint64_t valid=0,bad=0;
+ void feed(const uint8_t*p,size_t n,const std::function<void(Report)>&accept){
+  for(size_t i=0;i<n;++i){uint8_t b=p[i];if(b==0xc0){if(active&&!buf.empty()){
+   if(!invalid&&!esc&&buf.size()==12&&buf[0]==1&&(buf[1]>>4)==0xa&&crc(buf.data(),buf.size())==0){++valid;accept(payload(buf.data()+3));}else if(!invalid&&buf.size()>=4&&crc(buf.data(),buf.size())==0){}else ++bad;
+   }buf.clear();active=true;esc=false;invalid=false;continue;}
+   if(!active||invalid)continue;
+   if(esc){esc=false;if(b==0xdc)b=0xc0;else if(b==0xdd)b=0xdb;else{invalid=true;continue;}}
+   else if(b==0xdb){esc=true;continue;}
+   if(buf.size()>=256){invalid=true;continue;}buf.push_back(b);
+  }
+ }
+};
+// USB HID adapter placeholder: raw report ID + 7 byte capture payload. Kept
+// independent of Windows transport; no USB feature commands are sent yet.
+inline bool usb_report(const uint8_t*p,size_t n,Report&out){if(n!=8||p[0]!=1)return false;out=payload(p+1);return true;}
+}

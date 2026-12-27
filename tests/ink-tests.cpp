@@ -1,0 +1,22 @@
+#include "ink.hpp"
+#include "protocol.hpp"
+#include <iostream>
+#include <cstdlib>
+void check(bool v,const char* s){if(!v){std::cerr<<s<<"\n";std::exit(1);}}
+int main(){
+ ink::Document d;ink::Sample m{.1,.2,.7,1,true,ink::Origin::Mouse};
+ check(d.push(m,0xff123456),"mouse begin");check(!d.push({.2,.3,.4,2,true,ink::Origin::Bluetooth},0),"avoid mixing inputs");
+ m.x=.2;m.time_ms=10;check(d.push(m,0),"mouse move");check(d.end(ink::Origin::Mouse),"mouse end");
+ syncproto::Report raw{2028,2788,178,5};auto bt=syncproto::normalize(raw,ink::Origin::Bluetooth,11);
+ check(d.push(bt,0xff123456),"BT same engine");check(std::abs(d.strokes[1].points[0].x-d.strokes[0].points[0].x)<.001,"normalized x match");
+ check(std::abs(bt.pressure-178./255)<.001,"pressure normalization");
+ d.end(ink::Origin::Bluetooth);
+ ink::Brush b;auto o=ink::outline(d.strokes[0].points,b);check(o.left.size()>3&&o.right.size()==o.left.size(),"nib outline");check(o.caps.size()==2,"tip caps");double thickness=ink::norm(o.left[o.left.size()/2]-o.right[o.right.size()/2]);check(thickness>0,"positive thickness");
+ b.aspect=.15;b.nib=0;auto horiz=ink::outline({{100,100,.9,1},{500,100,.9,100}},b);auto vert=ink::outline({{100,100,.9,1},{100,500,.9,100}},b);check(ink::norm(vert.left[100]-vert.right[100])>3*ink::norm(horiz.left[100]-horiz.right[100]),"calligraphy direction");
+ uint8_t u[]={1,0xec,7,0xe4,10,178,0,5};syncproto::Report h{};check(syncproto::usb_report(u,8,h),"usb adapter report");check(h.x==2028&&h.y==2788,"usb coordinates");
+ auto f=syncproto::frame({1,0xa1,1,0xec,7,0xe4,10,178,0,5});syncproto::Decoder dec;int calls=0;for(auto v:f)dec.feed(&v,1,[&](auto r){++calls;check(r.x==2028&&r.y==2788&&r.pressure==178,"framed report");});check(calls==1,"fragmented frame");
+ auto bad=f;bad[4]^=1;dec.feed(bad.data(),bad.size(),[&](auto){++calls;});check(calls==1,"CRC rejects bad report");
+ auto cap=syncproto::mode(4);check(cap.front()==0xc0&&cap.back()==0xc0,"capture framing");check(syncproto::crc(cap.data()+1,cap.size()-2)==0,"capture CRC");
+ d.clear();check(d.strokes.empty()&&!d.active&&d.count==0,"clear");
+ std::cout<<"common input, decoder, CRC and calligraphy tests passed\n";
+}
