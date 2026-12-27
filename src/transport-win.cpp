@@ -22,8 +22,10 @@ bool send_all(SOCKET s,const std::vector<uint8_t>&v,std::atomic<bool>&stop){size
 }
 void BluetoothInput::start(std::string address,bool verbose,Receive receive,Status status,ConnectionCallback connection){
  stop();stop_=false;
- thread_=std::thread([this,verbose,address=std::move(address),receive=std::move(receive),status=std::move(status),connection=std::move(connection)]() mutable {
-  ConnectionRun state(std::move(connection));
+ thread_=std::thread([this,verbose,address=std::move(address),receive=std::move(receive),report_status=std::move(status),connection=std::move(connection)]() mutable {
+  reconnect_until_stopped(stop_,retry_,[&](bool quiet_retry,bool&connected){
+  auto status=[&](std::string message){if(verbose||!quiet_retry||connected)report_status(std::move(message));};
+  ConnectionRun state(connection);
   WSADATA w{};if(WSAStartup(MAKEWORD(2,2),&w)!=0){status("Winsock startup failed");return;}
   auto cleanup=[&](SOCKET s){if(s!=INVALID_SOCKET)closesocket(s);WSACleanup();};
   auto addr=find_board(address);if(!addr){status("No single paired Sync device found; pair in Windows or specify address");cleanup(INVALID_SOCKET);return;}
@@ -46,7 +48,7 @@ void BluetoothInput::start(std::string address,bool verbose,Receive receive,Stat
   }
   if(verbose)status("RFCOMM connected, sending capture mode 4");
   if(!send_all(s,syncproto::mode(4),stop_)){status("Failed to request capture mode");cleanup(s);return;}
-  state.connected(false);status("Bluetooth connected; waiting for pen data");syncproto::Decoder decoder;uint8_t buf[4096];bool first=true;
+  connected=true;state.connected(false);status("Bluetooth connected; waiting for pen data");syncproto::Decoder decoder;uint8_t buf[4096];bool first=true;
   while(!stop_){fd_set fd;FD_ZERO(&fd);FD_SET(s,&fd);timeval tv{0,150000};int n=select(0,&fd,nullptr,nullptr,&tv);if(n<0)break;if(n==0)continue;int len=recv(s,reinterpret_cast<char*>(buf),sizeof(buf),0);if(len<=0){if(len<0&&WSAGetLastError()==WSAEWOULDBLOCK)continue;break;}
     if(verbose){std::ostringstream msg;msg<<"RFCOMM rx len="<<len<<" bytes="<<std::hex<<std::setfill('0');for(int i=0;i<len;++i)msg<<std::setw(2)<<unsigned(buf[i])<<' ';status(msg.str());}
     decoder.feed(buf,size_t(len),[&](syncproto::Report r){if(first){if(verbose)status("Bluetooth capture reports received");first=false;}if(verbose)status("RFCOMM x="+std::to_string(r.x)+" y="+std::to_string(r.y)+" pressure="+std::to_string(r.pressure)+" flags="+std::to_string(r.flags));receive(r);});
@@ -54,5 +56,6 @@ void BluetoothInput::start(std::string address,bool verbose,Receive receive,Stat
   // Release capture mode; neither erase nor save hardware commands are sent.
   if(stop_){std::atomic<bool> finishing{false};send_all(s,syncproto::mode(5),finishing);}
   cleanup(s);status("Bluetooth disconnected ("+std::to_string(decoder.valid)+" valid reports, "+std::to_string(decoder.bad)+" bad CRC/framing)");
+  }); // a fresh connection session, with fresh handles and decoder
  });
 }

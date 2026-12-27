@@ -158,9 +158,12 @@ void receive_hid(Source*d,ink::Sample s,uint8_t flags){receive_sample(d,s,flags)
 void start_hardware(Source*d){std::string address;int transport;bool verbose,request_capture;double pressure_max;
  d->bluetooth.stop();d->hid.stop();{std::lock_guard<std::mutex>l(d->mutex);address=d->address;d->last_flags=0;d->pen_color.reconnect();d->connection=ConnectionState::Connecting;transport=d->transport;verbose=d->verbose;request_capture=d->request_capture;pressure_max=d->pressure_max;
  if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}
- auto log=[d](std::string m){blog(LOG_INFO,"[Boogieboard] %s",m.c_str());if(m.find("disconnected")!=std::string::npos){std::lock_guard<std::mutex>l(d->mutex);if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}};
+ auto log=[](std::string m){blog(LOG_INFO,"[Boogieboard] %s",m.c_str());};
  if(verbose)blog(LOG_INFO,"[Boogieboard] Starting input transport=%d verbose=%d optional_capture=%d",transport,verbose,request_capture);else blog(LOG_INFO,"[Boogieboard] Connecting %s",transport==0?"Bluetooth HID":transport==1?"Bluetooth RFCOMM":"USB HID");
- auto connection=[d](ConnectionState state){std::lock_guard<std::mutex>l(d->mutex);d->connection=state;};
+ auto connection=[d](ConnectionState state){std::lock_guard<std::mutex>l(d->mutex);d->connection=state;
+  if(state==ConnectionState::Disconnected){if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}
+  if(state==ConnectionState::Bluetooth||state==ConnectionState::Usb){d->last_flags=0;d->pen_color.reconnect();}
+ };
  if(transport==1)d->bluetooth.start(address,verbose,[d](auto r){receive(d,r);},log,connection);
  else d->hid.start(transport==2,verbose,request_capture,pressure_max,[d](ink::Sample s,uint8_t f){receive_hid(d,s,f);},log,connection);
 }
@@ -197,7 +200,7 @@ obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
  obs_properties_add_bool(bt,"request_capture","Enable live HID capture (Windows VDC mode 4)");
  obs_properties_add_text(bt,"bt_address","Paired Sync MAC (blank = auto)",OBS_TEXT_DEFAULT);obs_properties_add_float_slider(bt,"pressure_max","Hardware pressure maximum (calibrate)",1,2048,1);
  obs_properties_add_bool(bt,"board_erase","Mirror physical erase (always saves PNG first)");obs_properties_add_button2(bt,"bt_connect","Connect hardware (close VDC first)",connect_clicked,opaque);obs_properties_add_button2(bt,"bt_disconnect","Disconnect hardware",disconnect_clicked,opaque);
- obs_properties_add_text(bt,"bt_info","Experimental Windows HID and RFCOMM input. Pair Bluetooth in Windows first. Close VDC completely before connecting. Read OBS log for device caps, raw packets, and normalized pen values. USB capture remains unvalidated.",OBS_TEXT_INFO);obs_properties_add_group(p,"bluetooth","Hardware input",OBS_GROUP_NORMAL,bt);
+ obs_properties_add_text(bt,"bt_info","Experimental Windows HID and RFCOMM input. Pair Bluetooth in Windows first. Close VDC completely before connecting. Automatically retries every 3 seconds after loss; Disconnect stops retries until Connect. Enable verbose logging for device diagnostics. USB capture remains unvalidated.",OBS_TEXT_INFO);obs_properties_add_group(p,"bluetooth","Hardware input",OBS_GROUP_NORMAL,bt);
  obs_properties_add_path(p,"save_dir","PNG save folder (default Pictures)",OBS_PATH_DIRECTORY,nullptr,nullptr);return p;
 }
 void render(void*opaque,gs_effect_t*){

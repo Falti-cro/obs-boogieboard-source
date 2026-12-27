@@ -1,5 +1,7 @@
 #include "ink.hpp"
 #include "protocol.hpp"
+#include "connection.hpp"
+#include <thread>
 #include <iostream>
 #include <cstdlib>
 void check(bool v,const char* s){if(!v){std::cerr<<s<<"\n";std::exit(1);}}
@@ -46,5 +48,20 @@ int main(){
  auto dot=ink::outline({{100,100,.5,1}},ink::Brush{});check(dot.caps.size()==1&&dot.caps.front().rx>0,"single dot visible");
  auto detail=ink::detail_for({{0,0,.4,0},{80,0,.4,80}});check(detail.factor==1&&detail.spacing==ink::step&&!detail.stamp,"normal strokes retain original spatial scale");
  d.clear();check(d.strokes.empty()&&!d.active&&d.count==0,"clear");
- std::cout<<"common input, decoder, CRC and calligraphy tests passed\n";
+ // Retry failed, then successful, then failed sessions. Never retry a manual stop.
+ std::atomic<bool> stop{false};RetryWait retry;int attempts=0;std::vector<bool> quiet;
+ reconnect_until_stopped(stop,retry,[&](bool q,bool&connected){
+  quiet.push_back(q);++attempts;connected=attempts==2;
+  if(attempts==4)retry.cancel(stop);
+ },std::chrono::milliseconds(1));
+ check(attempts==4&&quiet==std::vector<bool>{false,true,false,true},"retry after failure, reset quiet after connection, cancel stops");
+ int after_stop=0;reconnect_until_stopped(stop,retry,[&](bool,bool&){++after_stop;},std::chrono::milliseconds(1));
+ check(after_stop==0,"manual disconnect suppresses retries");
+ stop=false;std::atomic<bool> ready{false};bool timeout=true;
+ auto start=std::chrono::steady_clock::now();
+ std::thread waiter([&]{ready=true;timeout=retry.wait(stop);});
+ while(!ready)std::this_thread::yield();
+ std::this_thread::sleep_for(std::chrono::milliseconds(20));retry.cancel(stop);waiter.join();
+ check(!timeout&&std::chrono::steady_clock::now()-start<std::chrono::seconds(2),"cancel wakes reconnect wait without three-second delay");
+ std::cout<<"common input, decoder, CRC, calligraphy and reconnect tests passed\n";
 }

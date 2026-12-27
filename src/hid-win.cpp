@@ -45,8 +45,10 @@ bool decode(Device&d,ink::Origin origin,double max_pressure,ink::Sample&sample,u
 }
 void HidInput::start(bool usb,bool verbose,bool request_capture,double pressure_max,Receive receive,Status status,ConnectionCallback connection){
  stop();stop_=false;
- thread_=std::thread([this,usb,verbose,request_capture,pressure_max,receive=std::move(receive),status=std::move(status),connection=std::move(connection)]() mutable {
-  ConnectionRun state(std::move(connection));
+ thread_=std::thread([this,usb,verbose,request_capture,pressure_max,receive=std::move(receive),report_status=std::move(status),connection=std::move(connection)]() mutable {
+  reconnect_until_stopped(stop_,retry_,[&](bool quiet_retry,bool&connected){
+  auto status=[&](std::string message){if(verbose||!quiet_retry||connected)report_status(std::move(message));};
+  ConnectionRun state(connection);
   auto origin=usb?ink::Origin::Usb:ink::Origin::Bluetooth;if(verbose)status(usb?"HID: scanning Sync USB VID_2914 PID_0100":"HID: scanning Sync Bluetooth VID 00F3 PID 0100");
   GUID guid{};HidD_GetHidGuid(&guid);HDEVINFO info=SetupDiGetClassDevsW(&guid,nullptr,nullptr,DIGCF_DEVICEINTERFACE|DIGCF_PRESENT);if(info==INVALID_HANDLE_VALUE){status("HID enumeration failed "+std::to_string(GetLastError()));return;}
   std::vector<std::unique_ptr<Device>> devices;size_t matching=0;DWORD last_open_error=0;
@@ -72,7 +74,7 @@ void HidInput::start(bool usb,bool verbose,bool request_capture,double pressure_
     }
     d->kind=c.UsagePage==0x0d?"pen":"vendor";if(c.InputReportByteLength<2||c.InputReportByteLength>4096){if(verbose)status("HID collection has no usable input report");continue;}d->bytes.resize(c.InputReportByteLength);d->event=CreateEventW(nullptr,TRUE,FALSE,nullptr);if(!d->event)continue;d->ov.hEvent=d->event;devices.push_back(std::move(d));if(devices.size()>=8)break;
   }
-  SetupDiDestroyDeviceInfoList(info);if(verbose)status("HID enumeration complete, matching="+std::to_string(matching)+" readable="+std::to_string(devices.size()));if(devices.empty()){status("HID disconnected: no readable Sync collection (matching="+std::to_string(matching)+", last open error="+std::to_string(last_open_error)+")");return;}state.connected(usb);status(std::string("HID ")+(usb?"USB":"Bluetooth")+" connected");
+  SetupDiDestroyDeviceInfoList(info);if(verbose)status("HID enumeration complete, matching="+std::to_string(matching)+" readable="+std::to_string(devices.size()));if(devices.empty()){status("HID disconnected: no readable Sync collection (matching="+std::to_string(matching)+", last open error="+std::to_string(last_open_error)+")");return;}connected=true;state.connected(usb);status(std::string("HID ")+(usb?"USB":"Bluetooth")+" connected");
   Device*selected=nullptr;bool last_down=false;
   while(!stop_){std::vector<HANDLE> events;std::vector<Device*> map;
    for(auto&d:devices){if(!d->live)continue;if(!d->pending){ResetEvent(d->event);d->ov.Internal=0;d->ov.InternalHigh=0;DWORD n=0;BOOL ok=ReadFile(d->h,d->bytes.data(),DWORD(d->bytes.size()),&n,&d->ov);if(!ok&&GetLastError()!=ERROR_IO_PENDING){status("HID "+d->kind+" ReadFile failed "+std::to_string(GetLastError()));d->live=false;if(selected==d.get()){if(last_down)receive({0,0,0,clock_ms(),false,origin},0);selected=nullptr;last_down=false;}continue;}d->pending=true;}
@@ -87,5 +89,6 @@ void HidInput::start(bool usb,bool verbose,bool request_capture,double pressure_
    }else if(verbose)status("HID packet did not match capture or pen usages");
   }
   if(last_down)receive({0,0,0,clock_ms(),false,origin},0);if(verbose)for(auto&d:devices)status("HID "+d->kind+" total reports="+std::to_string(d->received));status("HID disconnected");
+  }); // a fresh connection session, with fresh handles and decoder
  });
 }
