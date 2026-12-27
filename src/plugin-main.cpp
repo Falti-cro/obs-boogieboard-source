@@ -4,6 +4,7 @@
 #include "transport.hpp"
 #include <QImage>
 #include <QPainter>
+#include <QPen>
 #include <QPainterPath>
 #include <QColor>
 #include <QDateTime>
@@ -32,17 +33,26 @@ void paint(QPainter&p,const ink::Stroke&s,const ink::Brush&b,int factor){
  if(!o.left.empty()){QPainterPath path;path.setFillRule(Qt::WindingFill);path.moveTo(qp(o.left.front()));curve(path,o.left);std::reverse(o.right.begin(),o.right.end());path.lineTo(qp(o.right.front()));curve(path,o.right);path.closeSubpath();p.drawPath(path);}
  for(auto cap:o.caps){p.save();p.translate(qp(cap.c));p.rotate(cap.angle);p.drawEllipse(QPointF(0,0),cap.rx,cap.ry);p.restore();}p.restore();
 }
+// Diagnostic raw view is reconstructed directly from the original x/y/p
+// samples: straight segments, round nib, only measured pressure. It never
+// modifies the document or any of the user's calligraphy settings.
+void paint_raw(QPainter&p,const ink::Stroke&s,const ink::Brush&b,int factor){
+ if(s.points.empty())return;p.save();p.setRenderHint(QPainter::Antialiasing,true);p.scale(2.*factor,2.*factor);
+ const QColor color=color_from_obs(s.color);auto diameter=[&b](const ink::Point&q){return std::max(.4,b.width*ink::clamp(q.p,.05,1.));};
+ for(size_t i=1;i<s.points.size();++i){const auto&a=s.points[i-1];const auto&z=s.points[i];QPen pen(color,(diameter(a)+diameter(z))*.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);p.setPen(pen);p.drawLine(QPointF(a.x,a.y),QPointF(z.x,z.y));}
+ p.setPen(Qt::NoPen);p.setBrush(color);for(auto&q:s.points){double r=diameter(q)*.5;p.drawEllipse(QPointF(q.x,q.y),r,r);}p.restore();
+}
 struct PainterCache {
  QImage completed;
- size_t count=0;uint64_t revision=0;int factor=0;
+ size_t count=0;uint64_t revision=0;int factor=0;bool raw_mode=false;
  void invalidate(){completed=QImage();count=0;factor=0;}
- QImage render(const ink::Document&doc,const ink::Brush&b,int quality,uint64_t rev,bool exact){
+ QImage render(const ink::Document&doc,const ink::Brush&b,int quality,uint64_t rev,bool exact,bool raw=false){
    int f=doc.active&&!exact?std::min(quality,2):quality;
    size_t n=doc.strokes.size()-(doc.active&&!doc.strokes.empty()?1:0);
-   if(completed.isNull()||factor!=f||revision!=rev||count>n){completed=QImage(int(width)*f,int(height)*f,QImage::Format_RGBA8888_Premultiplied);if(completed.isNull())return {};completed.fill(0);count=0;factor=f;revision=rev;}
-   if(count<n){QPainter painter(&completed);for(;count<n;++count)paint(painter,doc.strokes[count],b,f);}
+   if(completed.isNull()||factor!=f||revision!=rev||count>n||raw_mode!=raw){completed=QImage(int(width)*f,int(height)*f,QImage::Format_RGBA8888_Premultiplied);if(completed.isNull())return {};completed.fill(0);count=0;factor=f;revision=rev;raw_mode=raw;}
+   if(count<n){QPainter painter(&completed);for(;count<n;++count){if(raw)paint_raw(painter,doc.strokes[count],b,f);else paint(painter,doc.strokes[count],b,f);}}
    QImage pixels=completed;
-   if(doc.active&&!doc.strokes.empty()){QPainter painter(&pixels);paint(painter,doc.strokes.back(),b,f);}
+   if(doc.active&&!doc.strokes.empty()){QPainter painter(&pixels);if(raw)paint_raw(painter,doc.strokes.back(),b,f);else paint(painter,doc.strokes.back(),b,f);}
    if(f==1)return pixels;
    // Qt's downsampling averages premultiplied pixels; independent of the final
    // OBS source size. High quality is resolved only on pen up or explicit save.
@@ -53,7 +63,7 @@ enum class Action {Black,Red,Green,Blue,White,Save,Clear};
 struct Source {
  obs_source_t*source=nullptr;std::mutex mutex; ink::Document doc;ink::Brush brush;PainterCache cache;
  uint64_t revision=1,change=1,rendered=0;uint32_t color=0xff2f2315,color2=0xff0000ff;int pressure=8,quality=4;
- bool mouse_down=false,have_mouse=false;double mx=0,my=0;bool board_erase=true;
+ bool mouse_down=false,have_mouse=false,raw_preview=false;double mx=0,my=0;bool board_erase=true;
  std::string address,save_dir;double pressure_max=430;uint8_t last_flags=0;
  BluetoothInput bluetooth;HidInput hid;int transport=0;bool verbose=false,request_capture=true;
  gs_texture_t*tex=nullptr;QImage image;
@@ -68,7 +78,7 @@ ink::Brush read_brush(obs_data_t*s){return {
  ink::clamp(obs_data_get_double(s,"response")/100,0,1),ink::clamp(obs_data_get_double(s,"speed")/100,0,1),ink::clamp(obs_data_get_double(s,"polish")/100,0,1),ink::clamp(obs_data_get_double(s,"taper")/100,0,1)};}
 void update(void*opaque,obs_data_t*s){
  auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex> l(d->mutex);
- d->brush=read_brush(s);d->color=uint32_t(obs_data_get_int(s,"ink_color"));d->color2=uint32_t(obs_data_get_int(s,"ink_color2"));d->pressure=std::clamp(int(obs_data_get_int(s,"mouse_pressure")),1,9);
+ d->brush=read_brush(s);d->raw_preview=obs_data_get_bool(s,"raw_preview");d->color=uint32_t(obs_data_get_int(s,"ink_color"));d->color2=uint32_t(obs_data_get_int(s,"ink_color2"));d->pressure=std::clamp(int(obs_data_get_int(s,"mouse_pressure")),1,9);
  int q=int(obs_data_get_int(s,"quality"));d->quality=(q==1||q==4)?q:2;
  d->address=obs_data_get_string(s,"bt_address");d->save_dir=obs_data_get_string(s,"save_dir");d->pressure_max=ink::clamp(obs_data_get_double(s,"pressure_max"),1,65535);
  d->board_erase=obs_data_get_bool(s,"board_erase");d->transport=std::clamp(int(obs_data_get_int(s,"transport")),0,2);d->verbose=obs_data_get_bool(s,"verbose");d->request_capture=obs_data_get_bool(s,"request_capture");++d->revision;++d->change;
@@ -76,7 +86,7 @@ void update(void*opaque,obs_data_t*s){
 void defaults(obs_data_t*s){
  obs_data_set_default_double(s,"width",9);obs_data_set_default_double(s,"nib",107);obs_data_set_default_double(s,"aspect",.56);obs_data_set_default_double(s,"smoothing",92);obs_data_set_default_double(s,"stabilization",7);
  obs_data_set_default_double(s,"response",83);obs_data_set_default_double(s,"speed",36);obs_data_set_default_double(s,"polish",92);obs_data_set_default_double(s,"taper",29);
- obs_data_set_default_int(s,"ink_color",0xff2f2315);obs_data_set_default_int(s,"ink_color2",0xff0000ff);obs_data_set_default_int(s,"mouse_pressure",8);obs_data_set_default_int(s,"quality",4);obs_data_set_default_int(s,"preset",1);obs_data_set_default_double(s,"pressure_max",430);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",false);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
+ obs_data_set_default_int(s,"ink_color",0xff2f2315);obs_data_set_default_int(s,"ink_color2",0xff0000ff);obs_data_set_default_int(s,"mouse_pressure",8);obs_data_set_default_int(s,"quality",4);obs_data_set_default_int(s,"preset",1);obs_data_set_default_bool(s,"raw_preview",false);obs_data_set_default_double(s,"pressure_max",430);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",false);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
 }
 // Use a unique filename and publish only a completely written PNG. QSaveFile
 // protects the previous file if encoding or disk writes fail.
@@ -171,7 +181,7 @@ void mouse_click(void*opaque,const obs_mouse_event*e,int32_t type,bool up,uint32
 void mouse_move(void*opaque,const obs_mouse_event*e,bool leave){auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex>l(d->mutex);if(leave){d->mouse_down=false;if(d->doc.end(ink::Origin::Mouse))++d->change;return;}d->mx=double(e->x)/width;d->my=double(e->y)/height;d->have_mouse=true;if(d->mouse_down&&d->doc.push({d->mx,d->my,d->pressure/9.,nowms(),true,ink::Origin::Mouse},d->color))++d->change;}
 void focus(void*opaque,bool focused){if(!focused){auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex>l(d->mutex);d->mouse_down=false;if(d->doc.end(ink::Origin::Mouse))++d->change;}}
 obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
- obs_properties_add_button2(p,"clear","Clear ink",clear_clicked,opaque);obs_properties_add_button2(p,"save","Save transparent PNG",save_clicked,opaque);
+ obs_properties_add_button2(p,"clear","Clear ink",clear_clicked,opaque);obs_properties_add_button2(p,"save","Save transparent PNG",save_clicked,opaque);obs_properties_add_bool(p,"raw_preview","Raw view (comparison only; saved PNG stays polished)");
  obs_properties_add_text(p,"help","Right-click source → Interact to draw with mouse. Use OBS Settings → Hotkeys for ink colors, Save PNG and Clear.",OBS_TEXT_INFO);
  obs_properties_add_color(p,"ink_color","Ink color 1 (normal)");obs_properties_add_color(p,"ink_color2","Ink color 2 (hold pen button)");obs_properties_add_int_slider(p,"mouse_pressure","Mouse pressure",1,9,1);
  auto*b=obs_properties_create();auto*pres=obs_properties_add_list(b,"preset","Brush preset",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
@@ -189,7 +199,7 @@ obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
 }
 void render(void*opaque,gs_effect_t*){
  auto*d=static_cast<Source*>(opaque);QImage fresh;
- {std::lock_guard<std::mutex>l(d->mutex);auto now=std::chrono::steady_clock::now();if(d->change!=d->rendered&&(!d->doc.active||now-d->last_render>=std::chrono::milliseconds(30))){fresh=d->cache.render(d->doc,d->brush,d->quality,d->revision,false);if(!fresh.isNull()){d->rendered=d->change;d->last_render=now;}}}
+ {std::lock_guard<std::mutex>l(d->mutex);auto now=std::chrono::steady_clock::now();if(d->change!=d->rendered&&(!d->doc.active||now-d->last_render>=std::chrono::milliseconds(30))){fresh=d->cache.render(d->doc,d->brush,d->quality,d->revision,false,d->raw_preview);if(!fresh.isNull()){d->rendered=d->change;d->last_render=now;}}}
  if(!fresh.isNull()){d->image=fresh;const uint8_t*data=d->image.constBits();if(!d->tex){const uint8_t*planes[]={data};d->tex=gs_texture_create(width,height,GS_RGBA,1,planes,GS_DYNAMIC);}else gs_texture_set_image(d->tex,data,uint32_t(d->image.bytesPerLine()),false);}
  if(!d->tex)return;
  gs_effect_t*e=obs_get_base_effect(OBS_EFFECT_DEFAULT);gs_eparam_t*param=gs_effect_get_param_by_name(e,"image");gs_effect_set_texture(param,d->tex);
