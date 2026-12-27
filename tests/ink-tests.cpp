@@ -19,6 +19,13 @@ int main(){
  uint8_t w[]={3,0xec,7,0xe4,10,0x55,0xfc,5};check(syncproto::windows_hid_report(w,8,false,h)&&h.x==2028&&h.y==2788&&h.pressure==85&&h.flags==5,"Windows vendor capture report 3 with 10-bit pressure");check(!syncproto::windows_hid_report(u,8,false,h),"Bluetooth rejects report 1");check(syncproto::windows_hid_report(u,8,true,h),"USB retains report 1");check(syncproto::windows_mode(4)==std::array<uint8_t,4>{5,5,0,4},"Windows live capture feature bytes");
  check(!syncproto::erase_completed_edge(0,0x80)&&syncproto::erase_completed_edge(0x80,0xa0)&&!syncproto::erase_completed_edge(0xa0,0xa0)&&syncproto::erase_completed_edge(0,0x20),"physical erase saves once on completed edge, even if press missing");
  check(syncproto::pen_button_pressed(0x7)&&syncproto::pen_button_pressed(0x6)&&!syncproto::pen_button_pressed(5),"barrel switch independent of tip");
+ syncproto::SaveButton button;
+ check(!button.update(0)&&button.update(0x40)&&!button.update(0x40),"SAVE press once");
+ check(!button.update(0x50)&&!button.update(0x10)&&!button.update(0),"SAVE completion does not duplicate");
+ check(button.update(0x40)&&!button.update(0)&&!button.update(0x10)&&!button.update(0),"released before completion still one save");
+ check(button.update(0x10)&&!button.update(0x10)&&!button.update(0),"completion only fallback");
+ check(button.update(0x50)&&!button.update(0x50)&&!button.update(0),"combined press and completion");
+ button.reconnect();check(button.update(0x40),"new session accepts SAVE");
  syncproto::PenColorToggle toggle;
  check(!toggle.update(4)&&!toggle.secondary,"starts on color 1");
  check(toggle.update(6)&&toggle.secondary,"hover press toggles to color 2");

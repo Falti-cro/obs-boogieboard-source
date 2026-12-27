@@ -25,6 +25,19 @@ inline bool pen_button_pressed(uint8_t flags){return (flags&0x02)!=0;}
    void primary(){secondary=false;}
  };
 
+// SAVE press arrives before the board finishes its own PDF. Save our PNG
+// once per press, and handle a completion-only report as a fallback.
+struct SaveButton {
+ bool pressed=false,completed=false,handled=false;
+ bool update(uint8_t flags){
+  const bool p=(flags&0x40)!=0,c=(flags&0x10)!=0;
+  bool save=p&&!pressed;
+  if(save)handled=true;
+  if(c&&!completed){if(!handled)save=true;handled=false;}
+  pressed=p;completed=c;return save;
+ }
+ void reconnect(){pressed=completed=handled=false;}
+};
 inline bool erase_completed_edge(uint8_t previous,uint8_t flags){return (flags&0x20)&&!(previous&0x20);}
 struct Report {uint16_t x=0,y=0,pressure=0;uint8_t flags=0;};
 inline uint16_t le(const uint8_t*p){return uint16_t(p[0]|(uint16_t(p[1])<<8));}

@@ -65,7 +65,7 @@ struct Source {
  obs_source_t*source=nullptr;std::mutex mutex; ink::Document doc;ink::Brush brush;PainterCache cache;
  uint64_t revision=1,change=1,rendered=0;uint32_t color=0xff000000,color2=0xff0000ff;int pressure=8,quality=4;
  bool mouse_down=false,have_mouse=false,raw_preview=false;double mx=0,my=0;bool board_erase=true;
- std::string address,save_dir;double pressure_max=430;uint8_t last_flags=0;syncproto::PenColorToggle pen_color;
+ std::string address,save_dir;double pressure_max=430;uint8_t last_flags=0;syncproto::PenColorToggle pen_color;syncproto::SaveButton save_button;
  BluetoothInput bluetooth;HidInput hid;int transport=0;bool verbose=false,request_capture=true;
  ConnectionState connection=ConnectionState::Disconnected,rendered_connection=ConnectionState::Disconnected;
  bool show_connection=true,rendered_show_connection=false;
@@ -93,9 +93,10 @@ void defaults(obs_data_t*s){
 }
 // Use a unique filename and publish only a completely written PNG. QSaveFile
 // protects the previous file if encoding or disk writes fail.
-bool save_image(const QImage&out,QString dir,bool auto_erase=false){
- const char*reason=auto_erase?"Auto-save before erase":"Manual save";
- const char*retained=auto_erase?"; digital canvas retained":"";
+enum class SaveReason {Manual,BeforeErase,BoardButton};
+bool save_image(const QImage&out,QString dir,SaveReason kind=SaveReason::Manual){
+ const char*reason=kind==SaveReason::BeforeErase?"Auto-save before erase":kind==SaveReason::BoardButton?"Board SAVE":"Manual save";
+ const char*retained=kind!=SaveReason::Manual?"; digital canvas retained":"";
  if(dir.isEmpty())dir=QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
  if(out.isNull()||dir.isEmpty()||!QDir().mkpath(dir)){blog(LOG_WARNING,"[Boogieboard] %s: no usable PNG image or save directory%s",reason,retained);return false;}
  static std::atomic<uint64_t> serial{0};
@@ -106,7 +107,7 @@ bool save_image(const QImage&out,QString dir,bool auto_erase=false){
  if(!file.open(QIODevice::WriteOnly)||!out.save(&file,"PNG")||!file.commit()){
    blog(LOG_WARNING,"[Boogieboard] %s: Save PNG failed: %s (%s)%s",reason,path.toUtf8().constData(),file.errorString().toUtf8().constData(),retained);return false;
  }
- blog(LOG_INFO,"[Boogieboard] %s: %s",auto_erase?"Page automatically saved before erase":"PNG saved",path.toUtf8().constData());return true;
+ blog(LOG_INFO,"[Boogieboard] %s: %s",kind==SaveReason::BeforeErase?"Page automatically saved before erase":kind==SaveReason::BoardButton?"Page saved by board SAVE button":"PNG saved",path.toUtf8().constData());return true;
 }
 void save(Source*d){
  QImage out;QString dir;
@@ -136,18 +137,27 @@ void destroy(void*opaque){auto*d=static_cast<Source*>(opaque);for(auto h:d->hotk
  // flag reports do not save again. The hardware reader is serial; release the
  // document lock during PNG encoding so OBS can keep rendering.
 void receive_sample(Source*d,const ink::Sample&s,uint8_t flags){
- QImage snapshot;QString dir;uint64_t change=0;bool save_before_erase=false,mirror=false;
+ QImage snapshot;QString dir;uint64_t change=0;bool mirror=false,board_save=false;
  {
   std::lock_guard<std::mutex>l(d->mutex);
   const bool erase=syncproto::erase_completed_edge(d->last_flags,flags);d->last_flags=flags;
-  if(!erase){if(d->pen_color.update(flags)&&d->verbose)blog(LOG_INFO,"[Boogieboard] Pen switched to Color %d",d->pen_color.secondary?2:1);const auto color=d->pen_color.secondary?d->color2:d->color;if(d->doc.push(s,color,true))++d->change;return;}
-  mirror=d->board_erase;
-  if(d->doc.strokes.empty()){if(mirror){d->doc.clear();d->cache.invalidate();d->mouse_down=false;++d->change;}if(d->verbose)blog(LOG_INFO,"[Boogieboard] ERASE: canvas already empty");return;}
-  if(d->doc.active){d->doc.end(d->doc.origin);++d->change;}
+  const bool save_pressed=d->save_button.update(flags);
+  if(!erase){
+   if(d->pen_color.update(flags)&&d->verbose)blog(LOG_INFO,"[Boogieboard] Pen switched to Color %d",d->pen_color.secondary?2:1);
+   const auto color=d->pen_color.secondary?d->color2:d->color;if(d->doc.push(s,color,true))++d->change;
+   if(!save_pressed)return;
+   if(d->doc.strokes.empty()){if(d->verbose)blog(LOG_INFO,"[Boogieboard] SAVE: canvas already empty");return;}
+   board_save=true;
+  }else{
+   mirror=d->board_erase;
+   if(d->doc.strokes.empty()){if(mirror){d->doc.clear();d->cache.invalidate();d->mouse_down=false;++d->change;}if(d->verbose)blog(LOG_INFO,"[Boogieboard] ERASE: canvas already empty");return;}
+   if(d->doc.active){d->doc.end(d->doc.origin);++d->change;}
+  }
   snapshot=d->cache.render(d->doc,d->brush,d->quality,d->revision,true);
-  dir=QString::fromStdString(d->save_dir);change=d->change;save_before_erase=true;
+  dir=QString::fromStdString(d->save_dir);change=d->change;
  }
- if(save_before_erase&&!save_image(snapshot,dir,true))return;
+ if(board_save){save_image(snapshot,dir,SaveReason::BoardButton);return;}
+ if(!save_image(snapshot,dir,SaveReason::BeforeErase))return;
  if(mirror){std::lock_guard<std::mutex>l(d->mutex);if(d->change!=change){blog(LOG_WARNING,"[Boogieboard] Canvas changed during save; retained to avoid data loss");return;}d->doc.clear();d->cache.invalidate();d->mouse_down=false;++d->change;}
 }
 void receive(Source*d,syncproto::Report r){
@@ -156,13 +166,13 @@ void receive(Source*d,syncproto::Report r){
 }
 void receive_hid(Source*d,ink::Sample s,uint8_t flags){receive_sample(d,s,flags);}
 void start_hardware(Source*d){std::string address;int transport;bool verbose,request_capture;double pressure_max;
- d->bluetooth.stop();d->hid.stop();{std::lock_guard<std::mutex>l(d->mutex);address=d->address;d->last_flags=0;d->pen_color.reconnect();d->connection=ConnectionState::Connecting;transport=d->transport;verbose=d->verbose;request_capture=d->request_capture;pressure_max=d->pressure_max;
+ d->bluetooth.stop();d->hid.stop();{std::lock_guard<std::mutex>l(d->mutex);address=d->address;d->last_flags=0;d->pen_color.reconnect();d->save_button.reconnect();d->connection=ConnectionState::Connecting;transport=d->transport;verbose=d->verbose;request_capture=d->request_capture;pressure_max=d->pressure_max;
  if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}
  auto log=[](std::string m){blog(LOG_INFO,"[Boogieboard] %s",m.c_str());};
  if(verbose)blog(LOG_INFO,"[Boogieboard] Starting input transport=%d verbose=%d optional_capture=%d",transport,verbose,request_capture);else blog(LOG_INFO,"[Boogieboard] Connecting %s",transport==0?"Bluetooth HID":transport==1?"Bluetooth RFCOMM":"USB HID");
  auto connection=[d](ConnectionState state){std::lock_guard<std::mutex>l(d->mutex);d->connection=state;
   if(state==ConnectionState::Disconnected){if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}
-  if(state==ConnectionState::Bluetooth||state==ConnectionState::Usb){d->last_flags=0;d->pen_color.reconnect();}
+  if(state==ConnectionState::Bluetooth||state==ConnectionState::Usb){d->last_flags=0;d->pen_color.reconnect();d->save_button.reconnect();}
  };
  if(transport==1)d->bluetooth.start(address,verbose,[d](auto r){receive(d,r);},log,connection);
  else d->hid.start(transport==2,verbose,request_capture,pressure_max,[d](ink::Sample s,uint8_t f){receive_hid(d,s,f);},log,connection);
@@ -188,7 +198,7 @@ void mouse_move(void*opaque,const obs_mouse_event*e,bool leave){auto*d=static_ca
 void focus(void*opaque,bool focused){if(!focused){auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex>l(d->mutex);d->mouse_down=false;if(d->doc.end(ink::Origin::Mouse))++d->change;}}
 obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
  obs_properties_add_button2(p,"clear","Clear ink",clear_clicked,opaque);obs_properties_add_button2(p,"save","Save transparent PNG",save_clicked,opaque);obs_properties_add_bool(p,"raw_preview","Raw view (comparison only; saved PNG stays polished)");obs_properties_add_bool(p,"show_connection","Show connection indicator (grey: disconnected, blue: Bluetooth, red: USB, amber: connecting)");
- obs_properties_add_text(p,"help","Right-click source → Interact to draw with mouse. Press the pen side button while in range to toggle ink colors. Use OBS Settings → Hotkeys for ink colors, Save PNG and Clear.",OBS_TEXT_INFO);
+ obs_properties_add_text(p,"help","Right-click source → Interact to draw with mouse. Press the pen side button while in range to toggle ink colors. The board SAVE button saves a PNG without clearing. Use OBS Settings → Hotkeys for ink colors, Save PNG and Clear.",OBS_TEXT_INFO);
  obs_properties_add_color(p,"ink_color","Ink color 1 (initial)");obs_properties_add_color(p,"ink_color2","Ink color 2 (toggle with pen button)");obs_properties_add_int_slider(p,"mouse_pressure","Mouse pressure",1,9,1);
  auto*b=obs_properties_create();auto*pres=obs_properties_add_list(b,"preset","Brush preset",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
  const char*pnames[]={"Fountain pen","Broad nib / calligraphy","Fineliner","Marker","Chalk-like solid ink"};for(int i=0;i<5;++i)obs_property_list_add_int(pres,pnames[i],i);obs_properties_add_button2(b,"apply_preset","Apply preset",preset_clicked,opaque);
