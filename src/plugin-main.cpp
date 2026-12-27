@@ -52,7 +52,7 @@ struct PainterCache {
 enum class Action {Black,Red,Green,Blue,White,Save,Clear};
 struct Source {
  obs_source_t*source=nullptr;std::mutex mutex; ink::Document doc;ink::Brush brush;PainterCache cache;
- uint64_t revision=1,change=1,rendered=0;uint32_t color=0xff2f2315;int pressure=5,quality=2;
+ uint64_t revision=1,change=1,rendered=0;uint32_t color=0xff2f2315,color2=0xff3021ba;int pressure=5,quality=2;
  bool mouse_down=false,have_mouse=false;double mx=0,my=0;bool board_erase=true;
  std::string address,save_dir;double pressure_max=255;uint8_t last_flags=0;
  BluetoothInput bluetooth;HidInput hid;int transport=0;bool verbose=true,request_capture=false;
@@ -68,7 +68,7 @@ ink::Brush read_brush(obs_data_t*s){return {
  ink::clamp(obs_data_get_double(s,"response")/100,0,1),ink::clamp(obs_data_get_double(s,"speed")/100,0,1),ink::clamp(obs_data_get_double(s,"polish")/100,0,1),ink::clamp(obs_data_get_double(s,"taper")/100,0,1)};}
 void update(void*opaque,obs_data_t*s){
  auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex> l(d->mutex);
- d->brush=read_brush(s);d->color=uint32_t(obs_data_get_int(s,"ink_color"));d->pressure=std::clamp(int(obs_data_get_int(s,"mouse_pressure")),1,9);
+ d->brush=read_brush(s);d->color=uint32_t(obs_data_get_int(s,"ink_color"));d->color2=uint32_t(obs_data_get_int(s,"ink_color2"));d->pressure=std::clamp(int(obs_data_get_int(s,"mouse_pressure")),1,9);
  int q=int(obs_data_get_int(s,"quality"));d->quality=(q==1||q==4)?q:2;
  d->address=obs_data_get_string(s,"bt_address");d->save_dir=obs_data_get_string(s,"save_dir");d->pressure_max=ink::clamp(obs_data_get_double(s,"pressure_max"),1,65535);
  d->board_erase=obs_data_get_bool(s,"board_erase");d->transport=std::clamp(int(obs_data_get_int(s,"transport")),0,2);d->verbose=obs_data_get_bool(s,"verbose");d->request_capture=obs_data_get_bool(s,"request_capture");++d->revision;++d->change;
@@ -76,7 +76,7 @@ void update(void*opaque,obs_data_t*s){
 void defaults(obs_data_t*s){
  obs_data_set_default_double(s,"width",9);obs_data_set_default_double(s,"nib",42);obs_data_set_default_double(s,"aspect",.45);obs_data_set_default_double(s,"smoothing",79);obs_data_set_default_double(s,"stabilization",70);
  obs_data_set_default_double(s,"response",80);obs_data_set_default_double(s,"speed",10);obs_data_set_default_double(s,"polish",90);obs_data_set_default_double(s,"taper",30);
- obs_data_set_default_int(s,"ink_color",0xff2f2315);obs_data_set_default_int(s,"mouse_pressure",5);obs_data_set_default_int(s,"quality",2);obs_data_set_default_double(s,"pressure_max",255);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",true);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
+ obs_data_set_default_int(s,"ink_color",0xff2f2315);obs_data_set_default_int(s,"ink_color2",0xff3021ba);obs_data_set_default_int(s,"mouse_pressure",5);obs_data_set_default_int(s,"quality",2);obs_data_set_default_double(s,"pressure_max",255);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",true);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
 }
 // Use a unique filename and publish only a completely written PNG. QSaveFile
 // protects the previous file if encoding or disk writes fail.
@@ -123,7 +123,7 @@ void receive_sample(Source*d,const ink::Sample&s,uint8_t flags){
  {
   std::lock_guard<std::mutex>l(d->mutex);
   const bool erase=syncproto::erase_completed_edge(d->last_flags,flags);d->last_flags=flags;
-  if(!erase){if(d->doc.push(s,d->color))++d->change;return;}
+  if(!erase){const auto color=syncproto::pen_button_pressed(flags)?d->color2:d->color;if(d->doc.push(s,color,true))++d->change;return;}
   mirror=d->board_erase;
   blog(LOG_INFO,"[Boogieboard] Physical ERASE completed; saving digital ink before clear");
   if(d->doc.strokes.empty()){if(mirror){d->doc.clear();d->cache.invalidate();d->mouse_down=false;++d->change;}blog(LOG_INFO,"[Boogieboard] ERASE: canvas already empty");return;}
@@ -176,7 +176,7 @@ void key_click(void*opaque,const obs_key_event*e,bool up){if(up||!e)return;auto*
 obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
  obs_properties_add_button2(p,"clear","Clear ink",clear_clicked,opaque);obs_properties_add_button2(p,"save","Save transparent PNG",save_clicked,opaque);
  obs_properties_add_text(p,"help","Right-click source → Interact to draw with mouse. Keys 1–9 set pressure; B/R/G/U/W set ink color; S saves PNG; C clears. Global hotkeys in OBS Settings.",OBS_TEXT_INFO);
- obs_properties_add_color(p,"ink_color","Ink color");obs_properties_add_int_slider(p,"mouse_pressure","Mouse pressure",1,9,1);
+ obs_properties_add_color(p,"ink_color","Ink color 1 (normal)");obs_properties_add_color(p,"ink_color2","Ink color 2 (hold pen button)");obs_properties_add_int_slider(p,"mouse_pressure","Mouse pressure",1,9,1);
  auto*b=obs_properties_create();auto*pres=obs_properties_add_list(b,"preset","Brush preset",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
  const char*pnames[]={"Fountain pen","Broad nib / calligraphy","Fineliner","Marker","Chalk-like solid ink"};for(int i=0;i<5;++i)obs_property_list_add_int(pres,pnames[i],i);obs_properties_add_button2(b,"apply_preset","Apply preset",preset_clicked,opaque);
  obs_properties_add_float_slider(b,"width","Maximum width",1,36,.5);obs_properties_add_float_slider(b,"nib","Nib angle",0,180,1);obs_properties_add_float_slider(b,"aspect","Nib shape",.12,1,.01);obs_properties_add_float_slider(b,"smoothing","Stroke smoothing (%)",0,100,1);obs_properties_add_float_slider(b,"stabilization","Hand stabilization (%)",0,100,1);obs_properties_add_float_slider(b,"response","Pressure response (%)",0,100,1);obs_properties_add_float_slider(b,"speed","Speed influence (%)",0,100,1);obs_properties_add_float_slider(b,"polish","Contour polish (%)",0,100,1);obs_properties_add_float_slider(b,"taper","Tip taper (%)",0,100,1);

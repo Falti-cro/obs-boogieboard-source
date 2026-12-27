@@ -23,13 +23,20 @@ public:
  std::vector<Stroke> strokes;
  bool active=false; Origin origin=Origin::Mouse;
  size_t count=0; static constexpr size_t max_points=250000;
- bool push(Sample s,uint32_t color){
+ bool push(Sample s,uint32_t color,bool split_color=false){
    if(!std::isfinite(s.x)||!std::isfinite(s.y)||!std::isfinite(s.pressure)||!std::isfinite(s.time_ms))return false;
    if(active && s.origin!=origin)return false;
    if(!s.down){if(active){active=false;return true;}return false;}
    if(count>=max_points)return false;
    Point p{clamp(s.x,0,1)*W,clamp(s.y,0,1)*H,clamp(s.pressure,0,1),s.time_ms,0};
    if(!active){active=true;origin=s.origin;strokes.push_back({color,{p}});++count;return true;}
+   // Preserve the junction when the physical barrel switch changes while
+   // the tip is still down. Completed strokes retain their original colors.
+   if(split_color&&strokes.back().color!=color){
+     if(count+2>max_points)return false;
+     Point q=strokes.back().points.back();p.t=std::max(q.t,p.t);
+     strokes.push_back({color,{q,p}});count+=2;return true;
+   }
    auto &a=strokes.back().points;auto q=a.back();p.t=std::max(q.t,p.t);
    if(dist(p,q)<=.15&&std::abs(p.p-q.p)<.001)return false;
    a.push_back(p);++count;return true;
