@@ -2,6 +2,33 @@
 
 Native OBS Studio input source compatible with Windows x64 / OBS 28.1.2 SDK. Add **Boogieboard** to a scene; it renders a 2000×1376 transparent ink canvas directly (no Window Capture).
 
+## Calligraphy controls
+
+Five built-in brush presets:
+- Fountain Pen
+- Broad Nib / Calligraphy
+- Fineliner
+- Marker
+- Chalk-like Ink
+Nine fully adjustable parameters:
+- Maximum Width – maximum stroke thickness
+- Nib Angle – orientation of the pen nib
+- Nib Shape – from round to flat calligraphy nib
+- Stroke Smoothing – smooths irregular pen movements
+- Hand Stabilization – corrects larger-scale hand wobble
+- Pressure Response – controls the influence of pen pressure
+- Speed Influence – varies stroke width with writing speed
+- Contour Polish – smooths the stroke outline
+- Tip Taper – elegantly tapers stroke beginnings and endings
+Additional features
+- True transparent background
+- 1×, 2× and 4× supersampling for smooth edges
+- Custom ink colours and configurable hotkeys
+- Save handwriting as transparent PNG
+- Mouse simulation with nine pressure levels for experimentation
+- Experimental Bluetooth connectivity; USB support is planned
+The goal: make natural handwriting look great in OBS, in real time, without unnecessary distractions.
+
 ## Test with mouse
 Right-click the source → Interact. Draw with left mouse; 1–9 set pressure even during a stroke. B/R/G/U/W change ink color; S saves transparent PNG, C clears. Global source-specific color, clear and save hotkeys are available in OBS Settings. Brush settings are shared for every input: arc-length resampling, smoothed positions/pressure, quadratic hand stabilization, elliptical directional nib, contour polish, taper, and antialiasing and supersampling. 2× recommended; 4× is used on pen-up and export, 2× while drawing.
 
