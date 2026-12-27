@@ -21,6 +21,19 @@ int main(){
  auto f=syncproto::frame({1,0xa1,1,0xec,7,0xe4,10,178,0,5});syncproto::Decoder dec;int calls=0;for(auto v:f)dec.feed(&v,1,[&](auto r){++calls;check(r.x==2028&&r.y==2788&&r.pressure==178,"framed report");});check(calls==1,"fragmented frame");
  auto bad=f;bad[4]^=1;dec.feed(bad.data(),bad.size(),[&](auto){++calls;});check(calls==1,"CRC rejects bad report");
  auto cap=syncproto::mode(4);check(cap.front()==0xc0&&cap.back()==0xc0,"capture framing");check(syncproto::crc(cap.data()+1,cap.size()-2)==0,"capture CRC");
+ // Tiny i-dot loops preserve their geometry at the default high smoothing.
+ for(double radius : {2.,4.,8.}){
+   std::vector<ink::Point> loop;
+   for(int i=0;i<=36;++i){double angle=2*ink::pi*i/36.;loop.push_back({100+radius*std::cos(angle),100+radius*std::sin(angle),.55,double(i)*3.,0});}
+   auto q=ink::refine(loop,ink::Brush{});double ymin=1e9,ymax=-1e9;
+   for(auto p:q){ymin=std::min(ymin,p.y);ymax=std::max(ymax,p.y);}
+   check(ymax-ymin>=1.55*radius,"small circle retains at least 77% diameter");
+   auto outline=ink::outline(loop,ink::Brush{});check(!outline.caps.empty(),"small loop has NIB footprint");
+   if(radius<=4.)check(outline.left.empty()&&outline.caps.size()>4,"tiny circle uses swept ellipse stamps");
+   check(ink::dist(q.front(),q.back())<.01,"closed loop stays closed");
+ }
+ auto dot=ink::outline({{100,100,.5,1}},ink::Brush{});check(dot.caps.size()==1&&dot.caps.front().rx>0,"single dot visible");
+ auto detail=ink::detail_for({{0,0,.4,0},{80,0,.4,80}});check(detail.factor==1&&detail.spacing==ink::step&&!detail.stamp,"normal strokes retain original spatial scale");
  d.clear();check(d.strokes.empty()&&!d.active&&d.count==0,"clear");
  std::cout<<"common input, decoder, CRC and calligraphy tests passed\n";
 }

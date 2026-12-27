@@ -52,10 +52,10 @@ struct PainterCache {
 enum class Action {Black,Red,Green,Blue,White,Save,Clear};
 struct Source {
  obs_source_t*source=nullptr;std::mutex mutex; ink::Document doc;ink::Brush brush;PainterCache cache;
- uint64_t revision=1,change=1,rendered=0;uint32_t color=0xff2f2315,color2=0xff3021ba;int pressure=5,quality=2;
+ uint64_t revision=1,change=1,rendered=0;uint32_t color=0xff2f2315,color2=0xff0000ff;int pressure=8,quality=4;
  bool mouse_down=false,have_mouse=false;double mx=0,my=0;bool board_erase=true;
- std::string address,save_dir;double pressure_max=255;uint8_t last_flags=0;
- BluetoothInput bluetooth;HidInput hid;int transport=0;bool verbose=true,request_capture=false;
+ std::string address,save_dir;double pressure_max=430;uint8_t last_flags=0;
+ BluetoothInput bluetooth;HidInput hid;int transport=0;bool verbose=false,request_capture=true;
  gs_texture_t*tex=nullptr;QImage image;
  std::array<obs_hotkey_id,7> hotkeys{};
  std::array<std::pair<Source*,Action>,7> contexts{};
@@ -74,9 +74,9 @@ void update(void*opaque,obs_data_t*s){
  d->board_erase=obs_data_get_bool(s,"board_erase");d->transport=std::clamp(int(obs_data_get_int(s,"transport")),0,2);d->verbose=obs_data_get_bool(s,"verbose");d->request_capture=obs_data_get_bool(s,"request_capture");++d->revision;++d->change;
 }
 void defaults(obs_data_t*s){
- obs_data_set_default_double(s,"width",9);obs_data_set_default_double(s,"nib",42);obs_data_set_default_double(s,"aspect",.45);obs_data_set_default_double(s,"smoothing",79);obs_data_set_default_double(s,"stabilization",70);
- obs_data_set_default_double(s,"response",80);obs_data_set_default_double(s,"speed",10);obs_data_set_default_double(s,"polish",90);obs_data_set_default_double(s,"taper",30);
- obs_data_set_default_int(s,"ink_color",0xff2f2315);obs_data_set_default_int(s,"ink_color2",0xff3021ba);obs_data_set_default_int(s,"mouse_pressure",5);obs_data_set_default_int(s,"quality",2);obs_data_set_default_double(s,"pressure_max",255);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",true);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
+ obs_data_set_default_double(s,"width",9);obs_data_set_default_double(s,"nib",107);obs_data_set_default_double(s,"aspect",.56);obs_data_set_default_double(s,"smoothing",92);obs_data_set_default_double(s,"stabilization",7);
+ obs_data_set_default_double(s,"response",83);obs_data_set_default_double(s,"speed",36);obs_data_set_default_double(s,"polish",92);obs_data_set_default_double(s,"taper",29);
+ obs_data_set_default_int(s,"ink_color",0xff2f2315);obs_data_set_default_int(s,"ink_color2",0xff0000ff);obs_data_set_default_int(s,"mouse_pressure",8);obs_data_set_default_int(s,"quality",4);obs_data_set_default_int(s,"preset",1);obs_data_set_default_double(s,"pressure_max",430);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",false);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
 }
 // Use a unique filename and publish only a completely written PNG. QSaveFile
 // protects the previous file if encoding or disk writes fail.
@@ -105,11 +105,13 @@ void act(Source*d,Action a){
  if(color){auto*s=obs_source_get_settings(d->source);obs_data_set_int(s,"ink_color",color);obs_source_update(d->source,s);obs_data_release(s);std::lock_guard<std::mutex>l(d->mutex);d->color=color;}
 }
 void hotkey(void*data,obs_hotkey_id,obs_hotkey_t*,bool pressed){if(pressed){auto*p=static_cast<std::pair<Source*,Action>*>(data);act(p->first,p->second);}}
+void start_hardware(Source*d);
 void*create(obs_data_t*s,obs_source_t*source){
  auto*d=new Source(source);update(d,s);
  const char* names[]={"black","red","green","blue","white","save","clear"};
  const char* labels[]={"Boogieboard: Black ink","Boogieboard: Red ink","Boogieboard: Green ink","Boogieboard: Blue ink","Boogieboard: White ink","Boogieboard: Save PNG","Boogieboard: Clear ink"};
  for(size_t i=0;i<d->hotkeys.size();++i){d->contexts[i]={d,static_cast<Action>(i)};std::string name="boogieboard."+std::string(names[i]);d->hotkeys[i]=obs_hotkey_register_source(source,name.c_str(),labels[i],hotkey,&d->contexts[i]);}
+ start_hardware(d); // Connect asynchronously on every source initialization.
  return d;
 }
 void destroy(void*opaque){auto*d=static_cast<Source*>(opaque);for(auto h:d->hotkeys)if(h!=OBS_INVALID_HOTKEY_ID)obs_hotkey_unregister(h);d->bluetooth.stop();d->hid.stop();obs_enter_graphics();if(d->tex)gs_texture_destroy(d->tex);obs_leave_graphics();delete d;}
@@ -141,22 +143,21 @@ void receive(Source*d,syncproto::Report r){
  receive_sample(d,syncproto::normalize(r,ink::Origin::Bluetooth,nowms(),max_pressure),r.flags);
 }
 void receive_hid(Source*d,ink::Sample s,uint8_t flags){receive_sample(d,s,flags);}
-bool connect_clicked(obs_properties_t*,obs_property_t*,void*opaque){
- auto*d=static_cast<Source*>(opaque);if(!d)return false;std::string address;int transport;bool verbose,request_capture;double pressure_max;
+void start_hardware(Source*d){std::string address;int transport;bool verbose,request_capture;double pressure_max;
  d->bluetooth.stop();d->hid.stop();{std::lock_guard<std::mutex>l(d->mutex);address=d->address;d->last_flags=0;transport=d->transport;verbose=d->verbose;request_capture=d->request_capture;pressure_max=d->pressure_max;
  if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}
  auto log=[d](std::string m){blog(LOG_INFO,"[Boogieboard] %s",m.c_str());if(m.find("disconnected")!=std::string::npos){std::lock_guard<std::mutex>l(d->mutex);if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}};
  blog(LOG_INFO,"[Boogieboard] Starting input transport=%d verbose=%d optional_capture=%d",transport,verbose,request_capture);
  if(transport==1)d->bluetooth.start(address,verbose,[d](auto r){receive(d,r);},log);
  else d->hid.start(transport==2,verbose,request_capture,pressure_max,[d](ink::Sample s,uint8_t f){receive_hid(d,s,f);},log);
- return false;
 }
+bool connect_clicked(obs_properties_t*,obs_property_t*,void*opaque){if(opaque)start_hardware(static_cast<Source*>(opaque));return false;}
 bool disconnect_clicked(obs_properties_t*,obs_property_t*,void*opaque){auto*d=static_cast<Source*>(opaque);if(!d)return false;d->bluetooth.stop();d->hid.stop();std::lock_guard<std::mutex>l(d->mutex);if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;return false;}
 bool clear_clicked(obs_properties_t*,obs_property_t*,void*opaque){if(opaque)act(static_cast<Source*>(opaque),Action::Clear);return false;}
 bool save_clicked(obs_properties_t*,obs_property_t*,void*opaque){if(opaque)act(static_cast<Source*>(opaque),Action::Save);return false;}
 bool preset_clicked(obs_properties_t*,obs_property_t*,void*opaque){
  auto*d=static_cast<Source*>(opaque);if(!d)return false;auto*s=obs_source_get_settings(d->source);if(!s)return false;int n=std::clamp(int(obs_data_get_int(s,"preset")),0,4);
- const double v[5][9]={{9,42,.45,79,70,80,10,90,30},{16,35,.17,75,75,55,5,90,14},{3,0,1,69,65,15,0,80,12},{13,60,.75,60,55,20,0,85,5},{8,5,.9,48,35,55,8,55,9}};
+ const double v[5][9]={{9,42,.45,79,70,80,10,90,30},{9,107,.56,92,7,83,36,92,29},{3,0,1,69,65,15,0,80,12},{13,60,.75,60,55,20,0,85,5},{8,5,.9,48,35,55,8,55,9}};
  const char*names[]={"width","nib","aspect","smoothing","stabilization","response","speed","polish","taper"};
  for(int i=0;i<9;++i)obs_data_set_double(s,names[i],v[n][i]);obs_source_update(d->source,s);obs_data_release(s);return true;
 }
@@ -169,13 +170,9 @@ void mouse_click(void*opaque,const obs_mouse_event*e,int32_t type,bool up,uint32
 }
 void mouse_move(void*opaque,const obs_mouse_event*e,bool leave){auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex>l(d->mutex);if(leave){d->mouse_down=false;if(d->doc.end(ink::Origin::Mouse))++d->change;return;}d->mx=double(e->x)/width;d->my=double(e->y)/height;d->have_mouse=true;if(d->mouse_down&&d->doc.push({d->mx,d->my,d->pressure/9.,nowms(),true,ink::Origin::Mouse},d->color))++d->change;}
 void focus(void*opaque,bool focused){if(!focused){auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex>l(d->mutex);d->mouse_down=false;if(d->doc.end(ink::Origin::Mouse))++d->change;}}
-void key_click(void*opaque,const obs_key_event*e,bool up){if(up||!e)return;auto*d=static_cast<Source*>(opaque);auto key=e->native_vkey;if(e->text&&e->text[0]&&!e->text[1]){key=uint32_t(e->text[0]);if(key>='a'&&key<='z')key-=32;}
- if(key>='1'&&key<='9'){std::lock_guard<std::mutex>l(d->mutex);d->pressure=int(key-'0');if(d->mouse_down&&d->have_mouse&&d->doc.push({d->mx,d->my,d->pressure/9.,nowms(),true,ink::Origin::Mouse},d->color))++d->change;return;}
- switch(key){case 'B':act(d,Action::Black);break;case 'R':act(d,Action::Red);break;case 'G':act(d,Action::Green);break;case 'U':act(d,Action::Blue);break;case 'W':act(d,Action::White);break;case 'S':act(d,Action::Save);break;case 'C':act(d,Action::Clear);break;default:break;}
-}
 obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
  obs_properties_add_button2(p,"clear","Clear ink",clear_clicked,opaque);obs_properties_add_button2(p,"save","Save transparent PNG",save_clicked,opaque);
- obs_properties_add_text(p,"help","Right-click source → Interact to draw with mouse. Keys 1–9 set pressure; B/R/G/U/W set ink color; S saves PNG; C clears. Global hotkeys in OBS Settings.",OBS_TEXT_INFO);
+ obs_properties_add_text(p,"help","Right-click source → Interact to draw with mouse. Use OBS Settings → Hotkeys for ink colors, Save PNG and Clear.",OBS_TEXT_INFO);
  obs_properties_add_color(p,"ink_color","Ink color 1 (normal)");obs_properties_add_color(p,"ink_color2","Ink color 2 (hold pen button)");obs_properties_add_int_slider(p,"mouse_pressure","Mouse pressure",1,9,1);
  auto*b=obs_properties_create();auto*pres=obs_properties_add_list(b,"preset","Brush preset",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
  const char*pnames[]={"Fountain pen","Broad nib / calligraphy","Fineliner","Marker","Chalk-like solid ink"};for(int i=0;i<5;++i)obs_property_list_add_int(pres,pnames[i],i);obs_properties_add_button2(b,"apply_preset","Apply preset",preset_clicked,opaque);
@@ -204,5 +201,5 @@ void render(void*opaque,gs_effect_t*){
 bool obs_module_load(){
  static obs_source_info info{};info.id="falti_boogieboard_source";info.type=OBS_SOURCE_TYPE_INPUT;info.output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW|OBS_SOURCE_INTERACTION;
  info.get_name=[](void*)->const char*{return "Boogieboard";};info.create=create;info.destroy=destroy;info.update=update;info.get_defaults=defaults;info.get_properties=properties;
- info.get_width=[](void*)->uint32_t{return width;};info.get_height=[](void*)->uint32_t{return height;};info.video_render=render;info.mouse_click=mouse_click;info.mouse_move=mouse_move;info.key_click=key_click;info.focus=focus;obs_register_source(&info);blog(LOG_INFO,"[Boogieboard] loaded version %s",PLUGIN_BUILD_VERSION);return true;
+ info.get_width=[](void*)->uint32_t{return width;};info.get_height=[](void*)->uint32_t{return height;};info.video_render=render;info.mouse_click=mouse_click;info.mouse_move=mouse_move;info.focus=focus;obs_register_source(&info);blog(LOG_INFO,"[Boogieboard] loaded version %s",PLUGIN_BUILD_VERSION);return true;
 }

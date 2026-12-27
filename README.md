@@ -1,4 +1,4 @@
-# Boogieboard Source (experimental 0.1.0)
+# Boogieboard Source (experimental 0.1.4)
 
 Native OBS Studio input source compatible with Windows x64 / OBS 28.1.2 SDK. Add **Boogieboard** to a scene; it renders a 2000×1376 transparent ink canvas directly (no Window Capture).
 
@@ -26,17 +26,20 @@ Additional features
 - Custom ink colours and configurable hotkeys
 - Save handwriting as transparent PNG
 - Mouse simulation with nine pressure levels for experimentation
-- Experimental Bluetooth connectivity; USB support is planned
+- Native Bluetooth HID pen input; experimental Windows USB HID input
+- Automatic connection on source initialization
+- Separately selectable primary and secondary ink colors (hold the pen button for color 2)
+- Automatic transparent PNG save before a physical Erase clears the digital canvas
 The goal: make natural handwriting look great in OBS, in real time, without unnecessary distractions.
 
 ## Test with mouse
-Right-click the source → Interact. Draw with left mouse; 1–9 set pressure even during a stroke. B/R/G/U/W change ink color; S saves transparent PNG, C clears. Global source-specific color, clear and save hotkeys are available in OBS Settings. Brush settings are shared for every input: arc-length resampling, smoothed positions/pressure, quadratic hand stabilization, elliptical directional nib, contour polish, taper, and antialiasing and supersampling. 2× recommended; 4× is used on pen-up and export, 2× while drawing.
+Right-click the source → Interact. Draw with the left mouse button; set mouse pressure in source properties. Use OBS Settings → Hotkeys for source-specific ink colors, Save PNG and Clear. Mouse and hardware input share the same calligraphy engine. Adaptive smoothing and swept elliptical nib footprints preserve tiny marks and loops; the default 4× quality resolves at pen-up and export, with 2× while drawing.
 
-## Bluetooth test
-Pair Boogie Board Sync with Windows first, fully exit VDC (including tray), then open the source's properties and click Connect Bluetooth. The code targets the custom HID-over-SPP RFCOMM service, not an assumed COM-port channel. Leave address blank for a single already-paired device named Sync, or provide its MAC if needed. A worker thread decodes manufacturer-framed capture reports; OBS log reports connection status. The Capture command changes the device's runtime mode; on disconnect the adapter requests file mode and closes the socket. It does not erase, save hardware files, change firmware, or install drivers. Physical erase-completed reports optionally clear the software canvas; PC save hotkey is independent of hardware save. Calibrate hardware pressure and coordinates in real hardware tests.
+## Bluetooth and USB
+Pair Boogie Board Sync with Windows first and fully exit VDC (including the tray). The source attempts a hardware connection automatically on initialization. Select Bluetooth HID (the validated Windows path) or experimental USB HID, and use Connect hardware to retry after changing transport or calibration. Enable verbose logging only for diagnostic tests. The optional RFCOMM transport remains experimental. The hardware pen's side button temporarily selects Color 2; releasing it returns to Color 1. Physical ERASE automatically saves a nonempty digital canvas to the configured PNG folder before clearing; when saving fails, the digital ink is retained. The mirror checkbox controls clearing, not whether ERASE saves. Manual Save PNG and Clear remain distinct actions.
 
 ## Shared input contract
-`ink::Sample` = normalized x, y, pressure (0..1), monotonic milliseconds, pen down, origin. Every input adapter feeds `ink::Document::push()` using the same normalized event. `syncproto::usb_report()` is a fixture-level USB HID parser only: real Windows USB HID transport and its calibration are pending hardware validation. No USB driver or feature command is sent by this build. The Bluetooth implementation follows the manufacturer's public Android SDK and has parser/reference tests; runtime validation on a Windows board is outstanding.
+`ink::Sample` = normalized x, y, pressure (0..1), monotonic milliseconds, pen down, origin. All input adapters feed the same document. Windows vendor HID report 3 (mode 4) has been validated over Bluetooth; USB HID remains to be validated on the device. Calibrate hardware pressure for each device and transport. No driver installation or firmware modification is required by the plugin.
 
 ## Build
 GitHub Actions uses the existing 28.1.2 Windows SDK source and binary/dependency cache keys from this repository's former Light FX workflow. Light FX remains in Git history only. Builds produce manual DLL/data ZIP and separate setup ZIP; no automatic release or tag.
