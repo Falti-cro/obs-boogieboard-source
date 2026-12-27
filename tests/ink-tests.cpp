@@ -17,6 +17,17 @@ int main(){
  uint8_t w[]={3,0xec,7,0xe4,10,0x55,0xfc,5};check(syncproto::windows_hid_report(w,8,false,h)&&h.x==2028&&h.y==2788&&h.pressure==85&&h.flags==5,"Windows vendor capture report 3 with 10-bit pressure");check(!syncproto::windows_hid_report(u,8,false,h),"Bluetooth rejects report 1");check(syncproto::windows_hid_report(u,8,true,h),"USB retains report 1");check(syncproto::windows_mode(4)==std::array<uint8_t,4>{5,5,0,4},"Windows live capture feature bytes");
  check(!syncproto::erase_completed_edge(0,0x80)&&syncproto::erase_completed_edge(0x80,0xa0)&&!syncproto::erase_completed_edge(0xa0,0xa0)&&syncproto::erase_completed_edge(0,0x20),"physical erase saves once on completed edge, even if press missing");
  check(syncproto::pen_button_pressed(0x7)&&syncproto::pen_button_pressed(0x6)&&!syncproto::pen_button_pressed(5),"barrel switch independent of tip");
+ syncproto::PenColorToggle toggle;
+ check(!toggle.update(4)&&!toggle.secondary,"starts on color 1");
+ check(toggle.update(6)&&toggle.secondary,"hover press toggles to color 2");
+ check(!toggle.update(6)&&!toggle.update(7)&&toggle.secondary,"holding or touching does not repeat toggle");
+ check(!toggle.update(0)&&!toggle.update(6)&&toggle.secondary,"proximity loss alone does not count as release");
+ check(!toggle.update(5)&&toggle.secondary,"release retains color 2");
+ check(toggle.update(7)&&!toggle.secondary,"second press switches to color 1");
+ check(!toggle.update(4)&&!toggle.secondary,"release retains color 1");
+ check(toggle.update(6)&&toggle.secondary,"third press switches to color 2");
+ toggle.reconnect();check(toggle.secondary,"reconnect preserves selection");toggle.primary();check(!toggle.secondary,"color hotkey returns to primary");
+
  ink::Document colors;ink::Sample pen{.2,.3,.6,100,true,ink::Origin::Bluetooth};check(colors.push(pen,0xff123456,true),"color1 begin");pen.x=.25;pen.time_ms=110;check(colors.push(pen,0xffabcdef,true),"barrel switch changes color midstroke");check(colors.strokes.size()==2&&colors.strokes[0].color==0xff123456&&colors.strokes[1].color==0xffabcdef,"preserve previous color");check(colors.strokes[1].points.front().x==colors.strokes[0].points.back().x,"continuous color junction");pen.x=.3;pen.time_ms=120;check(colors.push(pen,0xff123456,true)&&colors.strokes.size()==3&&colors.strokes.back().color==0xff123456,"release returns to primary color");
  auto f=syncproto::frame({1,0xa1,1,0xec,7,0xe4,10,178,0,5});syncproto::Decoder dec;int calls=0;for(auto v:f)dec.feed(&v,1,[&](auto r){++calls;check(r.x==2028&&r.y==2788&&r.pressure==178,"framed report");});check(calls==1,"fragmented frame");
  auto bad=f;bad[4]^=1;dec.feed(bad.data(),bad.size(),[&](auto){++calls;});check(calls==1,"CRC rejects bad report");

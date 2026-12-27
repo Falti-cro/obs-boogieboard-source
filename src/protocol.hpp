@@ -11,6 +11,20 @@ inline uint16_t crc(const uint8_t*p,size_t n){uint16_t val=0xffff;for(size_t i=0
 inline std::vector<uint8_t> frame(const std::vector<uint8_t>&p){std::vector<uint8_t> out{0xc0};for(auto b:p){if(b==0xc0){out.push_back(0xdb);out.push_back(0xdc);}else if(b==0xdb){out.push_back(0xdb);out.push_back(0xdd);}else out.push_back(b);}auto c=crc(p.data(),p.size());out.push_back(uint8_t(c));out.push_back(uint8_t(c>>8));out.push_back(0xc0);return out;}
 inline std::vector<uint8_t> mode(uint8_t m){return frame({0,0x53,0x05,0x05,0,m});}
 inline bool pen_button_pressed(uint8_t flags){return (flags&0x02)!=0;}
+ // Barrel reports arrive repeatedly while held. Toggle once on a rising edge.
+ // An out-of-range report is not evidence that the physical button was released.
+ struct PenColorToggle {
+   bool secondary=false,button_down=false;
+   bool update(uint8_t flags){
+     if(!(flags&0x04))return false;
+     bool pressed=pen_button_pressed(flags),changed=pressed&&!button_down;
+     if(changed)secondary=!secondary;
+     button_down=pressed;return changed;
+   }
+   void reconnect(){button_down=false;}
+   void primary(){secondary=false;}
+ };
+
 inline bool erase_completed_edge(uint8_t previous,uint8_t flags){return (flags&0x20)&&!(previous&0x20);}
 struct Report {uint16_t x=0,y=0,pressure=0;uint8_t flags=0;};
 inline uint16_t le(const uint8_t*p){return uint16_t(p[0]|(uint16_t(p[1])<<8));}

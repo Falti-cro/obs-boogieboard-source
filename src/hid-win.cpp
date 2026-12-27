@@ -81,7 +81,7 @@ void HidInput::start(bool usb,bool verbose,bool request_capture,double pressure_
    BOOL ok=GetOverlappedResult(d->h,&d->ov,&n,FALSE);if(!ok&&GetLastError()==ERROR_IO_INCOMPLETE)continue;d->pending=false;if(!ok){status("HID "+d->kind+" overlapped read error "+std::to_string(GetLastError()));d->live=false;if(selected==d){if(last_down)receive({0,0,0,clock_ms(),false,origin},0);selected=nullptr;last_down=false;}continue;}
    d->count=n;++d->received;if(verbose)status("HID "+d->kind+" #"+std::to_string(d->received)+" len="+std::to_string(n)+" bytes="+hex(d->bytes.data(),n));
    ink::Sample s{};uint8_t flags=0;if(decode(*d,origin,pressure_max,s,flags)){
-     if(!selected&&(s.down||(flags&0x20))){selected=d;status("HID selected "+d->kind+" collection for ink");}
+     if(!selected&&(s.down||(flags&0x20)||(d->kind=="vendor"&&d->bytes[0]==3&&(flags&0x04)))){selected=d;status("HID selected "+d->kind+" collection for ink");}
      if(selected==d){if(verbose)status("HID normalized x="+std::to_string(s.x)+" y="+std::to_string(s.y)+" p="+std::to_string(s.pressure)+" down="+std::to_string(s.down)+" flags="+numhex(flags));last_down=s.down;receive(s,flags);}
    }else if(verbose)status("HID packet did not match capture or pen usages");
   }
