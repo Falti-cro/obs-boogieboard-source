@@ -65,7 +65,7 @@ struct Source {
  obs_source_t*source=nullptr;std::mutex mutex; ink::Document doc;ink::Brush brush;PainterCache cache;
  uint64_t revision=1,change=1,rendered=0;uint32_t color=0xff000000,color2=0xff0000ff;int pressure=8,quality=4;
  bool mouse_down=false,have_mouse=false,raw_preview=false;double mx=0,my=0;bool board_erase=true;
- std::string address,save_dir;double pressure_max=430;uint8_t last_flags=0;syncproto::PenColorToggle pen_color;syncproto::SaveButton save_button;
+ std::string address,save_dir;double pressure_max=430,minimum_pen_pressure=.035;uint8_t last_flags=0;syncproto::PenColorToggle pen_color;syncproto::SaveButton save_button;
  BluetoothInput bluetooth;HidInput hid;int transport=0;bool verbose=false,request_capture=true;
  ConnectionState connection=ConnectionState::Disconnected,rendered_connection=ConnectionState::Disconnected;
  bool show_connection=true,show_pen_pointer=false,rendered_usb=false;
@@ -84,13 +84,13 @@ void update(void*opaque,obs_data_t*s){
  auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex> l(d->mutex);
  d->brush=read_brush(s);d->raw_preview=obs_data_get_bool(s,"raw_preview");d->show_connection=obs_data_get_bool(s,"show_connection");d->show_pen_pointer=obs_data_get_bool(s,"show_pen_pointer");d->color=uint32_t(obs_data_get_int(s,"ink_color"));d->color2=uint32_t(obs_data_get_int(s,"ink_color2"));d->pressure=std::clamp(int(obs_data_get_int(s,"mouse_pressure")),1,9);
  int q=int(obs_data_get_int(s,"quality"));d->quality=(q==1||q==4)?q:2;
- d->address=obs_data_get_string(s,"bt_address");d->save_dir=obs_data_get_string(s,"save_dir");d->pressure_max=ink::clamp(obs_data_get_double(s,"pressure_max"),1,65535);
+ d->address=obs_data_get_string(s,"bt_address");d->save_dir=obs_data_get_string(s,"save_dir");d->pressure_max=ink::clamp(obs_data_get_double(s,"pressure_max"),1,65535);d->minimum_pen_pressure=ink::clamp(obs_data_get_double(s,"minimum_pen_pressure")/100.,0.,.50);
  d->board_erase=obs_data_get_bool(s,"board_erase");d->transport=std::clamp(int(obs_data_get_int(s,"transport")),0,2);d->verbose=obs_data_get_bool(s,"verbose");d->request_capture=obs_data_get_bool(s,"request_capture");++d->revision;++d->change;
 }
 void defaults(obs_data_t*s){
  obs_data_set_default_double(s,"width",9);obs_data_set_default_double(s,"nib",107);obs_data_set_default_double(s,"aspect",.56);obs_data_set_default_double(s,"smoothing",92);obs_data_set_default_double(s,"stabilization",7);
  obs_data_set_default_double(s,"response",83);obs_data_set_default_double(s,"speed",36);obs_data_set_default_double(s,"polish",92);obs_data_set_default_double(s,"taper",29);
- obs_data_set_default_int(s,"ink_color",0xff000000);obs_data_set_default_int(s,"ink_color2",0xff0000ff);obs_data_set_default_int(s,"mouse_pressure",8);obs_data_set_default_int(s,"quality",4);obs_data_set_default_int(s,"preset",1);obs_data_set_default_bool(s,"raw_preview",false);obs_data_set_default_bool(s,"show_connection",true);obs_data_set_default_bool(s,"show_pen_pointer",false);obs_data_set_default_double(s,"pressure_max",430);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",false);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
+ obs_data_set_default_int(s,"ink_color",0xff000000);obs_data_set_default_int(s,"ink_color2",0xff0000ff);obs_data_set_default_int(s,"mouse_pressure",8);obs_data_set_default_int(s,"quality",4);obs_data_set_default_int(s,"preset",1);obs_data_set_default_bool(s,"raw_preview",false);obs_data_set_default_bool(s,"show_connection",true);obs_data_set_default_bool(s,"show_pen_pointer",false);obs_data_set_default_double(s,"pressure_max",430);obs_data_set_default_double(s,"minimum_pen_pressure",3.5);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",false);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
 }
 // Use a unique filename and publish only a completely written PNG. QSaveFile
 // protects the previous file if encoding or disk writes fail.
@@ -146,7 +146,7 @@ void receive_sample(Source*d,const ink::Sample&s,uint8_t flags){
   const bool save_pressed=d->save_button.update(flags);
   if(!erase){
    if(d->pen_color.update(flags)&&d->verbose)blog(LOG_INFO,"[Boogieboard] Pen switched to Color %d",d->pen_color.secondary?2:1);
-   const auto color=d->pen_color.secondary?d->color2:d->color;if(d->doc.push(s,color,true))++d->change;
+   const auto color=d->pen_color.secondary?d->color2:d->color;if(d->doc.push(ink::filter_pen_start(s,d->doc,d->minimum_pen_pressure),color,true))++d->change;
    if(!save_pressed)return;
    if(d->doc.strokes.empty()){if(d->verbose)blog(LOG_INFO,"[Boogieboard] SAVE: canvas already empty");return;}
    board_save=true;
@@ -210,7 +210,7 @@ obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
  auto*bt=obs_properties_create();auto*tr=obs_properties_add_list(bt,"transport","Hardware transport",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);obs_property_list_add_int(tr,"Bluetooth HID (recommended diagnostic)",0);obs_property_list_add_int(tr,"Bluetooth RFCOMM (HID over SPP)",1);obs_property_list_add_int(tr,"USB HID (experimental)",2);
  obs_properties_add_bool(bt,"verbose","Verbose Logging (all incoming packets)");
  obs_properties_add_bool(bt,"request_capture","Enable live HID capture (Windows VDC mode 4)");
- obs_properties_add_text(bt,"bt_address","Paired Sync MAC (blank = auto)",OBS_TEXT_DEFAULT);obs_properties_add_float_slider(bt,"pressure_max","Hardware pressure maximum (calibrate)",1,2048,1);
+ obs_properties_add_text(bt,"bt_address","Paired Sync MAC (blank = auto)",OBS_TEXT_DEFAULT);obs_properties_add_float_slider(bt,"pressure_max","Hardware pressure maximum (calibrate)",1,2048,1);obs_properties_add_float_slider(bt,"minimum_pen_pressure","Minimum pen pressure to start stroke (%)",0,50,.5);
  obs_properties_add_bool(bt,"board_erase","Mirror physical erase (always saves PNG first)");obs_properties_add_button2(bt,"bt_connect","Connect hardware (close VDC first)",connect_clicked,opaque);obs_properties_add_button2(bt,"bt_disconnect","Disconnect hardware",disconnect_clicked,opaque);
  obs_properties_add_text(bt,"bt_info","Experimental Windows HID and RFCOMM input. Pair Bluetooth in Windows first. Close VDC completely before connecting. Automatically retries every 3 seconds after loss; Disconnect stops retries until Connect. Enable verbose logging for device diagnostics. USB capture remains unvalidated.",OBS_TEXT_INFO);obs_properties_add_group(p,"bluetooth","Hardware input",OBS_GROUP_NORMAL,bt);
  obs_properties_add_path(p,"save_dir","PNG save folder (default Pictures)",OBS_PATH_DIRECTORY,nullptr,nullptr);return p;

@@ -37,6 +37,31 @@ int main(){
  check(toggle.update(6)&&toggle.secondary,"third press switches to color 2");
  toggle.reconnect();check(toggle.secondary,"reconnect preserves selection");toggle.primary();check(!toggle.secondary,"color hotkey returns to primary");
 
+ // Start threshold: no marks from accidental light contact; don't trim
+ // an accepted stroke's delicate ending or interfere with hover and buttons.
+ ink::Document threshold;
+ const double minimum=.035;
+ auto push_pen=[&](ink::Sample sample){return threshold.push(ink::filter_pen_start(sample,threshold,minimum),0xff000000,true);};
+ ink::Sample low{.1,.2,.01,100,true,ink::Origin::Bluetooth};
+ check(!push_pen(low)&&threshold.strokes.empty(),"light contact rejected");
+ low.x=.15;low.time_ms=110;
+ check(!push_pen(low)&&threshold.strokes.empty(),"light scribble rejected");
+ low.pressure=.04;low.x=.2;low.time_ms=120;
+ check(push_pen(low)&&threshold.strokes.size()==1&&threshold.strokes[0].points.size()==1,"begin at first qualifying point without backfilling");
+ low.pressure=.001;low.x=.25;low.time_ms=130;
+ check(push_pen(low)&&threshold.strokes[0].points.size()==2&&threshold.strokes[0].points.back().p==.001,"light stroke ending preserved");
+ low.down=false;low.time_ms=140;
+ check(push_pen(low)&&!threshold.active,"physical lift ends stroke");
+ low.down=true;low.x=.3;low.time_ms=150;
+ check(!push_pen(low)&&threshold.strokes.size()==1,"next stroke requires threshold again");
+ low.origin=ink::Origin::Usb;low.pressure=.03;
+ check(!push_pen(low),"USB same threshold");
+ low.pressure=.035;
+ check(push_pen(low),"exact boundary accepted");
+ threshold.clear();low.pressure=0;
+ check(threshold.push(ink::filter_pen_start(low,threshold,0),0xff000000),"zero disables filtering");
+ threshold.clear();low.origin=ink::Origin::Mouse;
+ check(push_pen(low),"mouse simulation unaffected");
  ink::Document colors;ink::Sample pen{.2,.3,.6,100,true,ink::Origin::Bluetooth};check(colors.push(pen,0xff123456,true),"color1 begin");pen.x=.25;pen.time_ms=110;check(colors.push(pen,0xffabcdef,true),"barrel switch changes color midstroke");check(colors.strokes.size()==2&&colors.strokes[0].color==0xff123456&&colors.strokes[1].color==0xffabcdef,"preserve previous color");check(colors.strokes[1].points.front().x==colors.strokes[0].points.back().x,"continuous color junction");pen.x=.3;pen.time_ms=120;check(colors.push(pen,0xff123456,true)&&colors.strokes.size()==3&&colors.strokes.back().color==0xff123456,"release returns to primary color");
  auto f=syncproto::frame({1,0xa1,1,0xec,7,0xe4,10,178,0,5});syncproto::Decoder dec;int calls=0;for(auto v:f)dec.feed(&v,1,[&](auto r){++calls;check(r.x==2028&&r.y==2788&&r.pressure==178,"framed report");});check(calls==1,"fragmented frame");
  auto bad=f;bad[4]^=1;dec.feed(bad.data(),bad.size(),[&](auto){++calls;});check(calls==1,"CRC rejects bad report");

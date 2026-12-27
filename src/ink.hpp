@@ -44,6 +44,13 @@ public:
  bool end(Origin o){if(active&&origin==o){active=false;return true;}return false;}
  void clear(){strokes.clear();count=0;active=false;}
 };
+// Only reject new hardware strokes. Once ink is down, preserve even very
+// light strokes and the full pressure profile until the physical tip lifts.
+inline Sample filter_pen_start(Sample s,const Document&doc,double minimum){
+ if(s.origin!=Origin::Mouse&&s.down&&!(doc.active&&doc.origin==s.origin)&&s.pressure<minimum)
+  s.down=false;
+ return s;
+}
 // The same spatial kernel must not erase tiny punctuation or close loops.
 // Scale only small strokes; ordinary strokes retain the original renderer.
 struct StrokeDetail { double span=0, factor=0, spacing=0.65; bool stamp=false; };
