@@ -9,6 +9,8 @@
 #include <QDateTime>
 #include <QDir>
 #include <QStandardPaths>
+#include <QSaveFile>
+#include <QFileInfo>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -76,13 +78,25 @@ void defaults(obs_data_t*s){
  obs_data_set_default_double(s,"response",80);obs_data_set_default_double(s,"speed",10);obs_data_set_default_double(s,"polish",90);obs_data_set_default_double(s,"taper",30);
  obs_data_set_default_int(s,"ink_color",0xff2f2315);obs_data_set_default_int(s,"mouse_pressure",5);obs_data_set_default_int(s,"quality",2);obs_data_set_default_double(s,"pressure_max",255);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",true);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
 }
+// Use a unique filename and publish only a completely written PNG. QSaveFile
+// protects the previous file if encoding or disk writes fail.
+bool save_image(const QImage&out,QString dir,const char*reason){
+ if(dir.isEmpty())dir=QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+ if(out.isNull()||dir.isEmpty()||!QDir().mkpath(dir)){blog(LOG_WARNING,"[Boogieboard] %s: no usable PNG image or save directory",reason);return false;}
+ static std::atomic<uint64_t> serial{0};
+ const QString base="Boogieboard-"+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz");
+ QString path;
+ do{path=QDir(dir).filePath(base+"-"+QString::number(qulonglong(++serial))+".png");}while(QFileInfo::exists(path));
+ QSaveFile file(path);
+ if(!file.open(QIODevice::WriteOnly)||!out.save(&file,"PNG")||!file.commit()){
+   blog(LOG_WARNING,"[Boogieboard] %s: Save PNG failed: %s (%s)",reason,path.toUtf8().constData(),file.errorString().toUtf8().constData());return false;
+ }
+ blog(LOG_INFO,"[Boogieboard] %s: Saved %s",reason,path.toUtf8().constData());return true;
+}
 void save(Source*d){
  QImage out;QString dir;
  {std::lock_guard<std::mutex>l(d->mutex);out=d->cache.render(d->doc,d->brush,d->quality,d->revision,true);dir=QString::fromStdString(d->save_dir);}
- if(dir.isEmpty())dir=QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
- if(dir.isEmpty()){blog(LOG_WARNING,"[Boogieboard] No save directory");return;}
- QString path=QDir(dir).filePath("Boogieboard-"+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz")+".png");
- if(!out.isNull()&&QDir().mkpath(dir)&&out.save(path,"PNG"))blog(LOG_INFO,"[Boogieboard] Saved %s",path.toUtf8().constData());else blog(LOG_WARNING,"[Boogieboard] Save PNG failed");
+ save_image(out,dir,"Manual save");
 }
 void act(Source*d,Action a){
  if(a==Action::Save){save(d);return;}
@@ -99,14 +113,34 @@ void*create(obs_data_t*s,obs_source_t*source){
  return d;
 }
 void destroy(void*opaque){auto*d=static_cast<Source*>(opaque);for(auto h:d->hotkeys)if(h!=OBS_INVALID_HOTKEY_ID)obs_hotkey_unregister(h);d->bluetooth.stop();d->hid.stop();obs_enter_graphics();if(d->tex)gs_texture_destroy(d->tex);obs_leave_graphics();delete d;}
+// Hardware erase-completed is received only after the physical LCD cleared.
+ // The digital strokes still exist: capture the exact transparent image first,
+ // write it atomically, and clear only after the save has succeeded. Repeated
+ // flag reports do not save again. The hardware reader is serial; release the
+ // document lock during PNG encoding so OBS can keep rendering.
+void receive_sample(Source*d,const ink::Sample&s,uint8_t flags){
+ QImage snapshot;QString dir;uint64_t change=0;bool save_before_erase=false,mirror=false;
+ {
+  std::lock_guard<std::mutex>l(d->mutex);
+  const bool erase=syncproto::erase_completed_edge(d->last_flags,flags);d->last_flags=flags;
+  if(!erase){if(d->doc.push(s,d->color))++d->change;return;}
+  mirror=d->board_erase;
+  blog(LOG_INFO,"[Boogieboard] Physical ERASE completed; saving digital ink before clear");
+  if(d->doc.strokes.empty()){if(mirror){d->doc.clear();d->cache.invalidate();d->mouse_down=false;++d->change;}blog(LOG_INFO,"[Boogieboard] ERASE: canvas already empty");return;}
+  if(d->doc.active){d->doc.end(d->doc.origin);++d->change;}
+  snapshot=d->cache.render(d->doc,d->brush,d->quality,d->revision,true);
+  dir=QString::fromStdString(d->save_dir);change=d->change;save_before_erase=true;
+ }
+ if(save_before_erase&&!save_image(snapshot,dir,"Auto-save before erase")){
+   blog(LOG_WARNING,"[Boogieboard] Auto-save failed; digital canvas retained");return;
+ }
+ if(mirror){std::lock_guard<std::mutex>l(d->mutex);if(d->change!=change){blog(LOG_WARNING,"[Boogieboard] Canvas changed during save; retained to avoid data loss");return;}d->doc.clear();d->cache.invalidate();d->mouse_down=false;++d->change;}
+}
 void receive(Source*d,syncproto::Report r){
- std::lock_guard<std::mutex>l(d->mutex);
- if(d->board_erase&&(r.flags&0x20)&&!(d->last_flags&0x20)){d->doc.clear();d->cache.invalidate();++d->change;}
- d->last_flags=r.flags;auto s=syncproto::normalize(r,ink::Origin::Bluetooth,nowms(),d->pressure_max);if(d->doc.push(s,d->color))++d->change;
+ double max_pressure;{std::lock_guard<std::mutex>l(d->mutex);max_pressure=d->pressure_max;}
+ receive_sample(d,syncproto::normalize(r,ink::Origin::Bluetooth,nowms(),max_pressure),r.flags);
 }
-void receive_hid(Source*d,ink::Sample s,uint8_t flags){
- std::lock_guard<std::mutex>l(d->mutex);if(d->board_erase&&(flags&0x20)&&!(d->last_flags&0x20)){d->doc.clear();d->cache.invalidate();++d->change;}d->last_flags=flags;if(d->doc.push(s,d->color))++d->change;
-}
+void receive_hid(Source*d,ink::Sample s,uint8_t flags){receive_sample(d,s,flags);}
 bool connect_clicked(obs_properties_t*,obs_property_t*,void*opaque){
  auto*d=static_cast<Source*>(opaque);if(!d)return false;std::string address;int transport;bool verbose,request_capture;double pressure_max;
  d->bluetooth.stop();d->hid.stop();{std::lock_guard<std::mutex>l(d->mutex);address=d->address;d->last_flags=0;transport=d->transport;verbose=d->verbose;request_capture=d->request_capture;pressure_max=d->pressure_max;
@@ -152,7 +186,7 @@ obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
  obs_properties_add_bool(bt,"verbose","Verbose Logging (all incoming packets)");
  obs_properties_add_bool(bt,"request_capture","Enable live HID capture (Windows VDC mode 4)");
  obs_properties_add_text(bt,"bt_address","Paired Sync MAC (blank = auto)",OBS_TEXT_DEFAULT);obs_properties_add_float_slider(bt,"pressure_max","Hardware pressure maximum (calibrate)",1,2048,1);
- obs_properties_add_bool(bt,"board_erase","Mirror physical erase");obs_properties_add_button2(bt,"bt_connect","Connect hardware (close VDC first)",connect_clicked,opaque);obs_properties_add_button2(bt,"bt_disconnect","Disconnect hardware",disconnect_clicked,opaque);
+ obs_properties_add_bool(bt,"board_erase","Mirror physical erase (always saves PNG first)");obs_properties_add_button2(bt,"bt_connect","Connect hardware (close VDC first)",connect_clicked,opaque);obs_properties_add_button2(bt,"bt_disconnect","Disconnect hardware",disconnect_clicked,opaque);
  obs_properties_add_text(bt,"bt_info","Experimental Windows HID and RFCOMM input. Pair Bluetooth in Windows first. Close VDC completely before connecting. Read OBS log for device caps, raw packets, and normalized pen values. USB capture remains unvalidated.",OBS_TEXT_INFO);obs_properties_add_group(p,"bluetooth","Hardware input",OBS_GROUP_NORMAL,bt);
  obs_properties_add_path(p,"save_dir","PNG save folder (default Pictures)",OBS_PATH_DIRECTORY,nullptr,nullptr);return p;
 }
