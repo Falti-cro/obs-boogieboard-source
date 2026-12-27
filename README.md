@@ -1,12 +1,12 @@
-# Light FX
+# BoogieBoard Source
 
-A native OBS Studio video filter for virtual 2D spotlight lighting.
+A native OBS Studio source to directly connect BoogieBoard Sync.
 
 **Minimum supported OBS Studio version:** 28.1.2  
 **Platform:** Windows x64  
 **Language:** C++17
 
-## Lighting controls
+## Calligraphy controls
 
 - Native OBS colour picker
 - Adjustable spotlight position, radius, softness and intensity
