@@ -137,8 +137,8 @@ void receive_sample(Source*d,const ink::Sample&s,uint8_t flags){
   const bool erase=syncproto::erase_completed_edge(d->last_flags,flags);d->last_flags=flags;
   if(!erase){const auto color=syncproto::pen_button_pressed(flags)?d->color2:d->color;if(d->doc.push(s,color,true))++d->change;return;}
   mirror=d->board_erase;
-  blog(LOG_INFO,"[Boogieboard] Physical ERASE completed; saving digital ink before clear");
-  if(d->doc.strokes.empty()){if(mirror){d->doc.clear();d->cache.invalidate();d->mouse_down=false;++d->change;}blog(LOG_INFO,"[Boogieboard] ERASE: canvas already empty");return;}
+  if(d->verbose)blog(LOG_INFO,"[Boogieboard] Physical ERASE completed; saving digital ink before clear");
+  if(d->doc.strokes.empty()){if(mirror){d->doc.clear();d->cache.invalidate();d->mouse_down=false;++d->change;}if(d->verbose)blog(LOG_INFO,"[Boogieboard] ERASE: canvas already empty");return;}
   if(d->doc.active){d->doc.end(d->doc.origin);++d->change;}
   snapshot=d->cache.render(d->doc,d->brush,d->quality,d->revision,true);
   dir=QString::fromStdString(d->save_dir);change=d->change;save_before_erase=true;
@@ -157,7 +157,7 @@ void start_hardware(Source*d){std::string address;int transport;bool verbose,req
  d->bluetooth.stop();d->hid.stop();{std::lock_guard<std::mutex>l(d->mutex);address=d->address;d->last_flags=0;transport=d->transport;verbose=d->verbose;request_capture=d->request_capture;pressure_max=d->pressure_max;
  if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}
  auto log=[d](std::string m){blog(LOG_INFO,"[Boogieboard] %s",m.c_str());if(m.find("disconnected")!=std::string::npos){std::lock_guard<std::mutex>l(d->mutex);if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}};
- blog(LOG_INFO,"[Boogieboard] Starting input transport=%d verbose=%d optional_capture=%d",transport,verbose,request_capture);
+ if(verbose)blog(LOG_INFO,"[Boogieboard] Starting input transport=%d verbose=%d optional_capture=%d",transport,verbose,request_capture);else blog(LOG_INFO,"[Boogieboard] Connecting %s",transport==0?"Bluetooth HID":transport==1?"Bluetooth RFCOMM":"USB HID");
  if(transport==1)d->bluetooth.start(address,verbose,[d](auto r){receive(d,r);},log);
  else d->hid.start(transport==2,verbose,request_capture,pressure_max,[d](ink::Sample s,uint8_t f){receive_hid(d,s,f);},log);
 }

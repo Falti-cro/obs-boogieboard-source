@@ -29,26 +29,26 @@ void BluetoothInput::start(std::string address,bool verbose,Receive receive,Stat
   SOCKET s=socket(AF_BTH,SOCK_STREAM,BTHPROTO_RFCOMM);if(s==INVALID_SOCKET){status("Bluetooth socket error "+std::to_string(WSAGetLastError()));cleanup(s);return;}
   u_long nonblocking=1;ioctlsocket(s,FIONBIO,&nonblocking);
   SOCKADDR_BTH remote{};remote.addressFamily=AF_BTH;remote.btAddr=addr;remote.serviceClassId=sync_service;remote.port=0;
-  {std::ostringstream msg;msg<<"RFCOMM target 0x"<<std::hex<<addr<<" service d6a56f80-88f8-11e3-baa8-0800200c9a66";status(msg.str());}
+  if(verbose){std::ostringstream msg;msg<<"RFCOMM target 0x"<<std::hex<<addr<<" service d6a56f80-88f8-11e3-baa8-0800200c9a66";status(msg.str());}
   status("Connecting to paired Sync (HID over SPP)");
   int rv=connect(s,reinterpret_cast<SOCKADDR*>(&remote),sizeof(remote));if(rv==SOCKET_ERROR){
-    int e=WSAGetLastError();if(e!=WSAEWOULDBLOCK&&e!=WSAEINPROGRESS){status("RFCOMM connect failed "+std::to_string(e)+"; close VDC first");cleanup(s);return;}
-    status("RFCOMM connect pending, WSA="+std::to_string(e));
+    int e=WSAGetLastError();if(e!=WSAEWOULDBLOCK&&e!=WSAEINPROGRESS){status("RFCOMM connect failed "+std::to_string(e)+"");cleanup(s);return;}
+    if(verbose)status("RFCOMM connect pending, WSA="+std::to_string(e));
     bool ready=false;for(int i=0;i<200&&!stop_;++i){
       fd_set wr,ex;FD_ZERO(&wr);FD_ZERO(&ex);FD_SET(s,&wr);FD_SET(s,&ex);timeval tv{0,100000};int result=select(0,nullptr,&wr,&ex,&tv);
       if(result==SOCKET_ERROR){status("RFCOMM select failed "+std::to_string(WSAGetLastError()));break;}
-      if(result>0){ready=true;status(FD_ISSET(s,&ex)?"RFCOMM connect exception signaled":"RFCOMM writable");break;}
-      if(i%30==29)status("RFCOMM wait "+std::to_string((i+1)/10)+"s");
+      if(result>0){ready=true;if(verbose)status(FD_ISSET(s,&ex)?"RFCOMM connect exception signaled":"RFCOMM writable");break;}
+      if(verbose&&i%30==29)status("RFCOMM wait "+std::to_string((i+1)/10)+"s");
     }
     if(!ready||stop_){status("RFCOMM connection timed out or stopped");cleanup(s);return;}
-    int err=0,len=sizeof(err);if(getsockopt(s,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&err),&len)==SOCKET_ERROR||err){status("RFCOMM connect failed "+std::to_string(err)+"; close VDC first");cleanup(s);return;}
+    int err=0,len=sizeof(err);if(getsockopt(s,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&err),&len)==SOCKET_ERROR||err){status("RFCOMM connect failed "+std::to_string(err)+"");cleanup(s);return;}
   }
-  status("RFCOMM connected, sending capture mode 4");
+  if(verbose)status("RFCOMM connected, sending capture mode 4");
   if(!send_all(s,syncproto::mode(4),stop_)){status("Failed to request capture mode");cleanup(s);return;}
   status("Bluetooth connected; waiting for pen data");syncproto::Decoder decoder;uint8_t buf[4096];bool first=true;
   while(!stop_){fd_set fd;FD_ZERO(&fd);FD_SET(s,&fd);timeval tv{0,150000};int n=select(0,&fd,nullptr,nullptr,&tv);if(n<0)break;if(n==0)continue;int len=recv(s,reinterpret_cast<char*>(buf),sizeof(buf),0);if(len<=0){if(len<0&&WSAGetLastError()==WSAEWOULDBLOCK)continue;break;}
     if(verbose){std::ostringstream msg;msg<<"RFCOMM rx len="<<len<<" bytes="<<std::hex<<std::setfill('0');for(int i=0;i<len;++i)msg<<std::setw(2)<<unsigned(buf[i])<<' ';status(msg.str());}
-    decoder.feed(buf,size_t(len),[&](syncproto::Report r){if(first){status("Bluetooth capture reports received");first=false;}if(verbose)status("RFCOMM x="+std::to_string(r.x)+" y="+std::to_string(r.y)+" pressure="+std::to_string(r.pressure)+" flags="+std::to_string(r.flags));receive(r);});
+    decoder.feed(buf,size_t(len),[&](syncproto::Report r){if(first){if(verbose)status("Bluetooth capture reports received");first=false;}if(verbose)status("RFCOMM x="+std::to_string(r.x)+" y="+std::to_string(r.y)+" pressure="+std::to_string(r.pressure)+" flags="+std::to_string(r.flags));receive(r);});
   }
   // Release capture mode; neither erase nor save hardware commands are sent.
   if(stop_){std::atomic<bool> finishing{false};send_all(s,syncproto::mode(5),finishing);}
