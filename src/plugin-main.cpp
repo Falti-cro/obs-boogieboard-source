@@ -74,7 +74,7 @@ void update(void*opaque,obs_data_t*s){
 void defaults(obs_data_t*s){
  obs_data_set_default_double(s,"width",9);obs_data_set_default_double(s,"nib",42);obs_data_set_default_double(s,"aspect",.45);obs_data_set_default_double(s,"smoothing",79);obs_data_set_default_double(s,"stabilization",70);
  obs_data_set_default_double(s,"response",80);obs_data_set_default_double(s,"speed",10);obs_data_set_default_double(s,"polish",90);obs_data_set_default_double(s,"taper",30);
- obs_data_set_default_int(s,"ink_color",0xff2f2315);obs_data_set_default_int(s,"mouse_pressure",5);obs_data_set_default_int(s,"quality",2);obs_data_set_default_double(s,"pressure_max",255);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",true);obs_data_set_default_bool(s,"request_capture",false);obs_data_set_default_int(s,"transport",0);
+ obs_data_set_default_int(s,"ink_color",0xff2f2315);obs_data_set_default_int(s,"mouse_pressure",5);obs_data_set_default_int(s,"quality",2);obs_data_set_default_double(s,"pressure_max",255);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",true);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
 }
 void save(Source*d){
  QImage out;QString dir;
@@ -150,7 +150,7 @@ obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
  auto*q=obs_properties_add_list(p,"quality","Raster quality",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);obs_property_list_add_int(q,"1x",1);obs_property_list_add_int(q,"2x (recommended)",2);obs_property_list_add_int(q,"4x (maximum; 2x while drawing)",4);
  auto*bt=obs_properties_create();auto*tr=obs_properties_add_list(bt,"transport","Hardware transport",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);obs_property_list_add_int(tr,"Bluetooth HID (recommended diagnostic)",0);obs_property_list_add_int(tr,"Bluetooth RFCOMM (HID over SPP)",1);obs_property_list_add_int(tr,"USB HID (experimental)",2);
  obs_properties_add_bool(bt,"verbose","Verbose Logging (all incoming packets)");
- obs_properties_add_bool(bt,"request_capture","Optional HID capture request (vendor report 5; off by default)");
+ obs_properties_add_bool(bt,"request_capture","Enable live HID capture (Windows VDC mode 4)");
  obs_properties_add_text(bt,"bt_address","Paired Sync MAC (blank = auto)",OBS_TEXT_DEFAULT);obs_properties_add_float_slider(bt,"pressure_max","Hardware pressure maximum (calibrate)",1,2048,1);
  obs_properties_add_bool(bt,"board_erase","Mirror physical erase");obs_properties_add_button2(bt,"bt_connect","Connect hardware (close VDC first)",connect_clicked,opaque);obs_properties_add_button2(bt,"bt_disconnect","Disconnect hardware",disconnect_clicked,opaque);
  obs_properties_add_text(bt,"bt_info","Experimental Windows HID and RFCOMM input. Pair Bluetooth in Windows first. Close VDC completely before connecting. Read OBS log for device caps, raw packets, and normalized pen values. USB capture remains unvalidated.",OBS_TEXT_INFO);obs_properties_add_group(p,"bluetooth","Hardware input",OBS_GROUP_NORMAL,bt);

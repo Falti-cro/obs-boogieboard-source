@@ -40,7 +40,7 @@ bool tip(Device&d,bool&down){for(auto&c:d.buttons){if(c.UsagePage!=0x0d||c.Repor
 bool decode(Device&d,ink::Origin origin,double max_pressure,ink::Sample&sample,uint8_t&flags){
  if(d.caps.UsagePage==0x0d){double x=0,y=0,p=0;bool down=false;if(!usage_value(d,1,0x30,x)||!usage_value(d,1,0x31,y)||!tip(d,down))return false;
  if(!usage_value(d,0x0d,0x30,p))p=down?.5:0;sample={x,y,p,clock_ms(),down,origin};flags=down?1:0;return true;}
- syncproto::Report report{};if(d.count>=8&&d.bytes[0]==1){report=syncproto::payload(d.bytes.data()+1);sample=syncproto::normalize(report,origin,clock_ms(),max_pressure);flags=report.flags;return true;}return false;
+ syncproto::Report report{};if(syncproto::windows_hid_report(d.bytes.data(),d.count,origin==ink::Origin::Usb,report)){sample=syncproto::normalize(report,origin,clock_ms(),max_pressure);flags=report.flags;if(d.bytes[0]==3)sample.down=(flags&5)==5;return true;}return false;
 }
 }
 void HidInput::start(bool usb,bool verbose,bool request_capture,double pressure_max,Receive receive,Status status){
@@ -60,7 +60,15 @@ void HidInput::start(bool usb,bool verbose,bool request_capture,double pressure_
     USHORT n=c.NumberInputValueCaps;d->values.resize(n);if(n&&HidP_GetValueCaps(HidP_Input,d->values.data(),&n,d->prep)==HIDP_STATUS_SUCCESS){d->values.resize(n);for(auto&v:d->values)status("HID input value id="+std::to_string(v.ReportID)+" page="+numhex(v.UsagePage)+" usage="+numhex(v.IsRange?v.Range.UsageMin:v.NotRange.Usage)+" logical="+std::to_string(v.LogicalMin)+".."+std::to_string(v.LogicalMax)+" bits="+std::to_string(v.BitSize));}else d->values.clear();
     n=c.NumberInputButtonCaps;d->buttons.resize(n);if(n&&HidP_GetButtonCaps(HidP_Input,d->buttons.data(),&n,d->prep)==HIDP_STATUS_SUCCESS){d->buttons.resize(n);for(auto&v:d->buttons)status("HID input button id="+std::to_string(v.ReportID)+" page="+numhex(v.UsagePage)+" usage="+numhex(v.IsRange?v.Range.UsageMin:v.NotRange.Usage));}else d->buttons.clear();
     n=c.NumberFeatureValueCaps;std::vector<HIDP_VALUE_CAPS> features(n);if(n&&HidP_GetValueCaps(HidP_Feature,features.data(),&n,d->prep)==HIDP_STATUS_SUCCESS){features.resize(n);for(auto&v:features){status("HID feature value report id="+std::to_string(v.ReportID)+" usage page="+numhex(v.UsagePage));if(v.ReportID==5)d->feature5=true;}}
-    if(request_capture&&d->feature5&&c.UsagePage>=0xff00&&c.FeatureReportByteLength>=3){std::vector<uint8_t> report(c.FeatureReportByteLength);report[0]=5;report[1]=0;report[2]=3;status("HID optional capture feature report "+hex(report.data(),report.size()));BOOL ok=HidD_SetFeature(d->h,report.data(),ULONG(report.size()));status(ok?"HID capture feature accepted":"HID capture request failed "+std::to_string(GetLastError()));}
+    if(request_capture&&d->feature5&&c.UsagePage>=0xff00&&c.FeatureReportByteLength>=4){
+      // Original Windows VDC uses four-byte mode reports, not the USB Linux command.
+      uint8_t prior[4]{5,0,0,0};BOOL got=HidD_GetFeature(d->h,prior,4);
+      status(got?"HID current mode report "+hex(prior,4):"HID get mode failed "+std::to_string(GetLastError()));
+      auto report=syncproto::windows_mode(4);status("HID live capture feature report "+hex(report.data(),report.size()));
+      BOOL ok=HidD_SetFeature(d->h,report.data(),ULONG(report.size()));DWORD err=ok?0:GetLastError();
+      status(ok?"HID live capture feature accepted":"HID live capture request failed "+std::to_string(err));
+      if(ok){uint8_t actual[4]{5,0,0,0};BOOL verified=HidD_GetFeature(d->h,actual,4);status(verified?"HID resulting mode report "+hex(actual,4):"HID readback failed "+std::to_string(GetLastError()));}
+    }
     d->kind=c.UsagePage==0x0d?"pen":"vendor";if(c.InputReportByteLength<2||c.InputReportByteLength>4096){status("HID collection has no usable input report");continue;}d->bytes.resize(c.InputReportByteLength);d->event=CreateEventW(nullptr,TRUE,FALSE,nullptr);if(!d->event)continue;d->ov.hEvent=d->event;devices.push_back(std::move(d));if(devices.size()>=8)break;
   }
   SetupDiDestroyDeviceInfoList(info);status("HID enumeration complete, matching="+std::to_string(matching)+" readable="+std::to_string(devices.size()));if(devices.empty()){status("HID disconnected: no readable reports");return;}

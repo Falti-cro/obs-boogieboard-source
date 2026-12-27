@@ -1,6 +1,7 @@
 #pragma once
 #include "ink.hpp"
 #include <cstdint>
+#include <array>
 #include <functional>
 #include <vector>
 namespace syncproto {
@@ -30,5 +31,12 @@ public:
 };
 // USB HID adapter placeholder: raw report ID + 7 byte capture payload. Kept
 // independent of Windows transport; no USB feature commands are sent yet.
+// Windows VDC live vendor HID report 3, 10-bit pressure and seven-byte payload.
+// Some Linux USB firmwares use report 1; retain that USB-only fallback.
+inline std::array<uint8_t,4> windows_mode(uint8_t m){return {5,5,0,m};}
+inline bool windows_hid_report(const uint8_t*p,size_t n,bool usb,Report&out){
+ if(n!=8||(p[0]!=3&&!(usb&&p[0]==1)))return false;
+ out=payload(p+1);if(p[0]==3)out.pressure&=0x03ff;return true;
+}
 inline bool usb_report(const uint8_t*p,size_t n,Report&out){if(n!=8||p[0]!=1)return false;out=payload(p+1);return true;}
 }
