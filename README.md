@@ -1,4 +1,4 @@
-# Boogieboard Source (experimental 0.1.8)
+# Boogieboard Source (experimental 0.1.9)
 
 Native OBS Studio input source compatible with Windows x64 / OBS 28.1.2 SDK. Add **Boogieboard** to a scene; it renders a 2000×1376 transparent ink canvas directly (no Window Capture).
 
@@ -28,7 +28,8 @@ Additional features
 - Mouse simulation with nine pressure levels for experimentation
 - Native Bluetooth HID pen input; experimental Windows USB HID input
 - Automatic connection on source initialization and automatic retry every 3 seconds after loss (manual Disconnect disables retries until Connect)
-- Optional rotation-safe connection LED in the lower-left of the canvas (grey disconnected, blue Bluetooth, red USB, amber connecting); never included in saved PNGs
+- Optional lower-left status symbols: Bluetooth or USB, grey/slashed disconnected, blue Bluetooth, red USB, amber connecting; circular swatch shows the active pen color
+- Optional live pen pointer follows contact and hover, disappearing out of range; the status symbols, swatch and pointer never appear in saved PNGs
 - Separately selectable primary and secondary ink colors (press the pen button to toggle between them)
 - Automatic transparent PNG save before a physical Erase clears the digital canvas
 - Physical SAVE button saves a polished transparent PNG without clearing (one file per press)

@@ -12,17 +12,37 @@ int main(){
  check(states==std::vector<ConnectionState>{ConnectionState::Connecting,ConnectionState::Bluetooth,ConnectionState::Disconnected},"Bluetooth transitions");
  states.clear();{ConnectionRun run(callback);run.connected(true);}
  check(states==std::vector<ConnectionState>{ConnectionState::Connecting,ConnectionState::Usb,ConnectionState::Disconnected},"USB transitions");
- QImage ink(2000,1376,QImage::Format_RGBA8888_Premultiplied);ink.fill(Qt::transparent);
+ QImage original(2000,1376,QImage::Format_RGBA8888_Premultiplied);original.fill(Qt::transparent);
  const ConnectionState options[]={ConnectionState::Disconnected,ConnectionState::Connecting,ConnectionState::Bluetooth,ConnectionState::Usb};
  const QColor expected[]={QColor(128,128,128),QColor(255,194,71),QColor(38,133,255),QColor(239,59,59)};
- for(int i=0;i<4;i++){QImage preview=ink;paint_connection_indicator(preview,options[i]);
-  check(preview.pixelColor(34,1342)==expected[i],"status colors");
-  check(ink.pixelColor(34,1342).alpha()==0,"saved ink never mutated");
-  check(preview.pixelColor(100,1342).alpha()==0&&preview.pixelColor(34,1280).alpha()==0,"confined to corner");
-  // A 90 degree rotation of the round badge must look essentially identical.
-  auto icon=preview.copy(12,1320,44,44);int total=0;
-  for(int y=0;y<44;y++)for(int x=0;x<44;x++){QColor a=icon.pixelColor(x,y),b=icon.pixelColor(43-y,x);total+=std::abs(a.alpha()-b.alpha())+std::abs(a.red()-b.red())+std::abs(a.green()-b.green())+std::abs(a.blue()-b.blue());}
-  check(total<44*44*12,"rotational symmetry");
+ for(int i=0;i<4;i++){const auto badge=status_sprite(options[i],false,QColor(11,29,53));
+  check(badge.size()==QSize(status_width,status_height),"small overlay");
+  check(badge.pixelColor(75,26)==QColor(11,29,53),"exact current ink");
+  check(badge.pixelColor(0,0).alpha()==0,"transparent outside icon");
+  bool found=false;for(int y=0;y<52;y++)for(int x=0;x<48;x++)if(badge.pixelColor(x,y)==expected[i])found=true;
+  check(found,"connection symbol color");
+  check(original.pixelColor(34,1342).alpha()==0,"ink remains unchanged");
  }
- std::cout<<"connection state and overlay tests passed\n";
+ auto black=status_sprite(ConnectionState::Bluetooth,false,Qt::black);
+ auto red=status_sprite(ConnectionState::Bluetooth,false,Qt::red);
+ check(black.pixelColor(75,26)==QColor(Qt::black)&&red.pixelColor(75,26)==QColor(Qt::red),"swatch changes on pen toggle");
+ check(status_sprite(ConnectionState::Disconnected,false,Qt::black)!=status_sprite(ConnectionState::Disconnected,true,Qt::black),"USB vs Bluetooth disconnected icons");
+ auto cursor=pen_sprite();check(cursor.size()==QSize(pen_size,pen_size),"pen sprite size");
+ check(cursor.pixelColor(pen_tip_x,pen_tip_y).alpha()>0,"pen tip anchor");
+ check(cursor.pixelColor(0,0).alpha()==0,"transparent outside pen");
+ PenPointer pointer;check(!pointer.visible(0),"initially hidden");
+ pointer.update(.25,.75,false,4,50);check(pointer.visible(50)&&pointer.x==.25&&pointer.y==.75,"hover");
+ pointer.update(.4,.6,true,5,80);check(pointer.visible(80)&&pointer.x==.4,"pen down");
+ check(!pointer.visible(581),"stale pointer expires");
+ pointer.update(.1,.2,false,0,90);check(!pointer.visible(90),"out of range");
+ pointer.update(.1,.2,true,1,100);check(pointer.visible(100),"plain HID pen down");
+ pointer.update(.1,.2,false,0x40,101);check(!pointer.visible(101),"board save doesn't move cursor");
+ pointer.update(.4,.5,false,4,102);pointer.reset();check(!pointer.visible(102),"disconnect hides cursor");
+ for(double x:{0.,.5,1.})for(double y:{0.,.5,1.}){
+  auto r=pen_region(x,y,2000,1376);
+  check(r.w>0&&r.h>0&&r.x>=0&&r.y>=0&&r.x+r.w<=2000&&r.y+r.h<=1376,"cursor clips to canvas");
+  check(r.sx>=0&&r.sy>=0&&r.sx+r.w<=pen_size&&r.sy+r.h<=pen_size,"valid sprite crop");
+  check(r.x+pen_tip_x-r.sx==int(std::lround(x*1999))&&r.y+pen_tip_y-r.sy==int(std::lround(y*1375)),"nib anchor preserved");
+ }
+ std::cout<<"connection, swatch and pen pointer tests passed\n";
 }
