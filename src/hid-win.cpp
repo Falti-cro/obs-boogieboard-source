@@ -1,0 +1,82 @@
+#include <windows.h>
+#include <setupapi.h>
+#include <hidsdi.h>
+#include <hidpi.h>
+#include "transport.hpp"
+#include <chrono>
+#include <iomanip>
+#include <sstream>
+#include <cwctype>
+#include <memory>
+#include <utility>
+namespace {
+double clock_ms(){return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+std::string hex(const unsigned char*p,size_t n){std::ostringstream o;o<<std::hex<<std::setfill('0');for(size_t i=0;i<n;++i){if(i)o<<' ';o<<std::setw(2)<<unsigned(p[i]);}return o.str();}
+std::string numhex(unsigned value){std::ostringstream o;o<<"0x"<<std::hex<<value;return o.str();}
+struct Device {
+ HANDLE h=INVALID_HANDLE_VALUE,event=nullptr;PHIDP_PREPARSED_DATA prep=nullptr;HIDP_CAPS caps{};
+ OVERLAPPED ov{};std::vector<uint8_t> bytes;std::vector<HIDP_VALUE_CAPS> values;std::vector<HIDP_BUTTON_CAPS> buttons;
+ bool pending=false,live=true,feature5=false;DWORD count=0;uint64_t received=0;std::string kind;
+ ~Device(){if(h!=INVALID_HANDLE_VALUE){if(pending){CancelIoEx(h,&ov);DWORD n;GetOverlappedResult(h,&ov,&n,TRUE);}CloseHandle(h);}if(event)CloseHandle(event);if(prep)HidD_FreePreparsedData(prep);}
+};
+bool matches(std::wstring p,bool usb){for(auto&c:p)c=std::towlower(c);return usb?p.find(L"vid_2914&pid_0100")!=std::wstring::npos:p.find(L"vid&000100f3_pid&0100")!=std::wstring::npos;}
+std::string narrow(const wchar_t*p){int n=WideCharToMultiByte(CP_UTF8,0,p,-1,nullptr,0,nullptr,nullptr);if(n<=0)return {};std::string s(size_t(n),0);WideCharToMultiByte(CP_UTF8,0,p,-1,s.data(),n,nullptr,nullptr);s.pop_back();return s;}
+bool usage_range(const HIDP_VALUE_CAPS&c,USAGE page,USAGE u){return c.UsagePage==page&&(c.IsRange?(u>=c.Range.UsageMin&&u<=c.Range.UsageMax):u==c.NotRange.Usage);}
+bool usage_value(Device&d,USAGE page,USAGE u,double&result){
+ for(auto&c:d.values){if(!usage_range(c,page,u)||c.ReportID!=d.bytes[0])continue;ULONG v=0;
+ if(HidP_GetUsageValue(HidP_Input,page,c.LinkCollection,u,&v,d.prep,reinterpret_cast<PCHAR>(d.bytes.data()),ULONG(d.bytes.size()))!=HIDP_STATUS_SUCCESS)continue;
+ long long value=v;
+ if(c.LogicalMin<0&&c.BitSize>0&&c.BitSize<32&&(v&(1u<<(c.BitSize-1))))value=static_cast<long long>(v)-(1LL<<c.BitSize);
+ else if(c.LogicalMin<0&&c.BitSize==32)value=static_cast<LONG>(v);
+ double range=double(c.LogicalMax)-double(c.LogicalMin);if(range<=0)continue;result=ink::clamp((value-double(c.LogicalMin))/range,0,1);return true;}
+ return false;
+}
+bool tip(Device&d,bool&down){for(auto&c:d.buttons){if(c.UsagePage!=0x0d||c.ReportID!=d.bytes[0])continue;
+ if(c.IsRange?(0x42>=c.Range.UsageMin&&0x42<=c.Range.UsageMax):c.NotRange.Usage==0x42){USAGE a[32]{};ULONG n=32;
+ if(HidP_GetUsages(HidP_Input,0x0d,c.LinkCollection,a,&n,d.prep,reinterpret_cast<PCHAR>(d.bytes.data()),ULONG(d.bytes.size()))==HIDP_STATUS_SUCCESS){down=std::find(a,a+n,USAGE(0x42))!=a+n;return true;}}}
+ // Some digitizer firmware exposes tip as a value instead of a button.
+ double v=0;if(usage_value(d,0x0d,0x42,v)){down=v>.5;return true;}return false;
+}
+bool decode(Device&d,ink::Origin origin,double max_pressure,ink::Sample&sample,uint8_t&flags){
+ if(d.caps.UsagePage==0x0d){double x=0,y=0,p=0;bool down=false;if(!usage_value(d,1,0x30,x)||!usage_value(d,1,0x31,y)||!tip(d,down))return false;
+ if(!usage_value(d,0x0d,0x30,p))p=down?.5:0;sample={x,y,p,clock_ms(),down,origin};flags=down?1:0;return true;}
+ syncproto::Report report{};if(d.count>=8&&d.bytes[0]==1){report=syncproto::payload(d.bytes.data()+1);sample=syncproto::normalize(report,origin,clock_ms(),max_pressure);flags=report.flags;return true;}return false;
+}
+}
+void HidInput::start(bool usb,bool verbose,bool request_capture,double pressure_max,Receive receive,Status status){
+ stop();stop_=false;
+ thread_=std::thread([this,usb,verbose,request_capture,pressure_max,receive=std::move(receive),status=std::move(status)]() mutable {
+  auto origin=usb?ink::Origin::Usb:ink::Origin::Bluetooth;status(usb?"HID: scanning Sync USB VID_2914 PID_0100":"HID: scanning Sync Bluetooth VID 00F3 PID 0100");
+  GUID guid{};HidD_GetHidGuid(&guid);HDEVINFO info=SetupDiGetClassDevsW(&guid,nullptr,nullptr,DIGCF_DEVICEINTERFACE|DIGCF_PRESENT);if(info==INVALID_HANDLE_VALUE){status("HID enumeration failed "+std::to_string(GetLastError()));return;}
+  std::vector<std::unique_ptr<Device>> devices;size_t matching=0;
+  for(DWORD i=0;!stop_;++i){SP_DEVICE_INTERFACE_DATA iface{};iface.cbSize=sizeof(iface);if(!SetupDiEnumDeviceInterfaces(info,nullptr,&guid,i,&iface))break;DWORD needed=0;SetupDiGetDeviceInterfaceDetailW(info,&iface,nullptr,0,&needed,nullptr);if(needed<sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W))continue;std::vector<uint8_t> detail(needed);auto*data=reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(detail.data());data->cbSize=sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);if(!SetupDiGetDeviceInterfaceDetailW(info,&iface,data,needed,nullptr,nullptr)||!matches(data->DevicePath,usb))continue;
+    ++matching;auto d=std::make_unique<Device>();status("HID path "+narrow(data->DevicePath));DWORD access=GENERIC_READ|GENERIC_WRITE;
+    d->h=CreateFileW(data->DevicePath,access,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);
+    if(d->h==INVALID_HANDLE_VALUE){status("HID read/write open failed "+std::to_string(GetLastError())+"; trying read-only");d->h=CreateFileW(data->DevicePath,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);}
+    if(d->h==INVALID_HANDLE_VALUE){status("HID read open failed "+std::to_string(GetLastError()));continue;}
+    HIDD_ATTRIBUTES a{};a.Size=sizeof(a);if(HidD_GetAttributes(d->h,&a))status("HID attributes VID="+numhex(a.VendorID)+" PID="+numhex(a.ProductID)+" version="+numhex(a.VersionNumber));
+    if(!HidD_GetPreparsedData(d->h,&d->prep)||HidP_GetCaps(d->prep,&d->caps)!=HIDP_STATUS_SUCCESS){status("HID could not get preparsed report caps");continue;}
+    auto&c=d->caps;status("HID caps page="+numhex(c.UsagePage)+" usage="+numhex(c.Usage)+" input="+std::to_string(c.InputReportByteLength)+" output="+std::to_string(c.OutputReportByteLength)+" feature="+std::to_string(c.FeatureReportByteLength)+" valueCaps="+std::to_string(c.NumberInputValueCaps)+" buttonCaps="+std::to_string(c.NumberInputButtonCaps));
+    USHORT n=c.NumberInputValueCaps;d->values.resize(n);if(n&&HidP_GetValueCaps(HidP_Input,d->values.data(),&n,d->prep)==HIDP_STATUS_SUCCESS){d->values.resize(n);for(auto&v:d->values)status("HID input value id="+std::to_string(v.ReportID)+" page="+numhex(v.UsagePage)+" usage="+numhex(v.IsRange?v.Range.UsageMin:v.NotRange.Usage)+" logical="+std::to_string(v.LogicalMin)+".."+std::to_string(v.LogicalMax)+" bits="+std::to_string(v.BitSize));}else d->values.clear();
+    n=c.NumberInputButtonCaps;d->buttons.resize(n);if(n&&HidP_GetButtonCaps(HidP_Input,d->buttons.data(),&n,d->prep)==HIDP_STATUS_SUCCESS){d->buttons.resize(n);for(auto&v:d->buttons)status("HID input button id="+std::to_string(v.ReportID)+" page="+numhex(v.UsagePage)+" usage="+numhex(v.IsRange?v.Range.UsageMin:v.NotRange.Usage));}else d->buttons.clear();
+    n=c.NumberFeatureValueCaps;std::vector<HIDP_VALUE_CAPS> features(n);if(n&&HidP_GetValueCaps(HidP_Feature,features.data(),&n,d->prep)==HIDP_STATUS_SUCCESS){features.resize(n);for(auto&v:features){status("HID feature value report id="+std::to_string(v.ReportID)+" usage page="+numhex(v.UsagePage));if(v.ReportID==5)d->feature5=true;}}
+    if(request_capture&&d->feature5&&c.UsagePage>=0xff00&&c.FeatureReportByteLength>=3){std::vector<uint8_t> report(c.FeatureReportByteLength);report[0]=5;report[1]=0;report[2]=3;status("HID optional capture feature report "+hex(report.data(),report.size()));BOOL ok=HidD_SetFeature(d->h,report.data(),ULONG(report.size()));status(ok?"HID capture feature accepted":"HID capture request failed "+std::to_string(GetLastError()));}
+    d->kind=c.UsagePage==0x0d?"pen":"vendor";if(c.InputReportByteLength<2||c.InputReportByteLength>4096){status("HID collection has no usable input report");continue;}d->bytes.resize(c.InputReportByteLength);d->event=CreateEventW(nullptr,TRUE,FALSE,nullptr);if(!d->event)continue;d->ov.hEvent=d->event;devices.push_back(std::move(d));if(devices.size()>=8)break;
+  }
+  SetupDiDestroyDeviceInfoList(info);status("HID enumeration complete, matching="+std::to_string(matching)+" readable="+std::to_string(devices.size()));if(devices.empty()){status("HID disconnected: no readable reports");return;}
+  Device*selected=nullptr;bool last_down=false;
+  while(!stop_){std::vector<HANDLE> events;std::vector<Device*> map;
+   for(auto&d:devices){if(!d->live)continue;if(!d->pending){ResetEvent(d->event);d->ov.Internal=0;d->ov.InternalHigh=0;DWORD n=0;BOOL ok=ReadFile(d->h,d->bytes.data(),DWORD(d->bytes.size()),&n,&d->ov);if(!ok&&GetLastError()!=ERROR_IO_PENDING){status("HID "+d->kind+" ReadFile failed "+std::to_string(GetLastError()));d->live=false;if(selected==d.get()){if(last_down)receive({0,0,0,clock_ms(),false,origin},0);selected=nullptr;last_down=false;}continue;}d->pending=true;}
+    events.push_back(d->event);map.push_back(d.get());
+   }
+   if(events.empty())break;DWORD w=WaitForMultipleObjects(DWORD(events.size()),events.data(),FALSE,150);if(w==WAIT_TIMEOUT)continue;if(w<WAIT_OBJECT_0||w>=WAIT_OBJECT_0+events.size()){status("HID wait failed "+std::to_string(GetLastError()));break;}auto*d=map[w-WAIT_OBJECT_0];DWORD n=0;
+   BOOL ok=GetOverlappedResult(d->h,&d->ov,&n,FALSE);if(!ok&&GetLastError()==ERROR_IO_INCOMPLETE)continue;d->pending=false;if(!ok){status("HID "+d->kind+" overlapped read error "+std::to_string(GetLastError()));d->live=false;if(selected==d){if(last_down)receive({0,0,0,clock_ms(),false,origin},0);selected=nullptr;last_down=false;}continue;}
+   d->count=n;++d->received;if(verbose||d->received<=3||d->received%100==0)status("HID "+d->kind+" #"+std::to_string(d->received)+" len="+std::to_string(n)+" bytes="+hex(d->bytes.data(),n));
+   ink::Sample s{};uint8_t flags=0;if(decode(*d,origin,pressure_max,s,flags)){
+     if(!selected&&(s.down||(flags&0x20))){selected=d;status("HID selected "+d->kind+" collection for ink");}
+     if(selected==d){if(verbose)status("HID normalized x="+std::to_string(s.x)+" y="+std::to_string(s.y)+" p="+std::to_string(s.pressure)+" down="+std::to_string(s.down)+" flags="+numhex(flags));last_down=s.down;receive(s,flags);}
+   }else if(verbose)status("HID packet did not match capture or pen usages");
+  }
+  if(last_down)receive({0,0,0,clock_ms(),false,origin},0);for(auto&d:devices)status("HID "+d->kind+" total reports="+std::to_string(d->received));status("HID disconnected");
+ });
+}

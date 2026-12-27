@@ -53,7 +53,7 @@ struct Source {
  uint64_t revision=1,change=1,rendered=0;uint32_t color=0xff2f2315;int pressure=5,quality=2;
  bool mouse_down=false,have_mouse=false;double mx=0,my=0;bool board_erase=true;
  std::string address,save_dir;double pressure_max=255;uint8_t last_flags=0;
- BluetoothInput bluetooth;
+ BluetoothInput bluetooth;HidInput hid;int transport=0;bool verbose=true,request_capture=false;
  gs_texture_t*tex=nullptr;QImage image;
  std::array<obs_hotkey_id,7> hotkeys{};
  std::array<std::pair<Source*,Action>,7> contexts{};
@@ -69,12 +69,12 @@ void update(void*opaque,obs_data_t*s){
  d->brush=read_brush(s);d->color=uint32_t(obs_data_get_int(s,"ink_color"));d->pressure=std::clamp(int(obs_data_get_int(s,"mouse_pressure")),1,9);
  int q=int(obs_data_get_int(s,"quality"));d->quality=(q==1||q==4)?q:2;
  d->address=obs_data_get_string(s,"bt_address");d->save_dir=obs_data_get_string(s,"save_dir");d->pressure_max=ink::clamp(obs_data_get_double(s,"pressure_max"),1,65535);
- d->board_erase=obs_data_get_bool(s,"board_erase");++d->revision;++d->change;
+ d->board_erase=obs_data_get_bool(s,"board_erase");d->transport=std::clamp(int(obs_data_get_int(s,"transport")),0,2);d->verbose=obs_data_get_bool(s,"verbose");d->request_capture=obs_data_get_bool(s,"request_capture");++d->revision;++d->change;
 }
 void defaults(obs_data_t*s){
  obs_data_set_default_double(s,"width",9);obs_data_set_default_double(s,"nib",42);obs_data_set_default_double(s,"aspect",.45);obs_data_set_default_double(s,"smoothing",79);obs_data_set_default_double(s,"stabilization",70);
  obs_data_set_default_double(s,"response",80);obs_data_set_default_double(s,"speed",10);obs_data_set_default_double(s,"polish",90);obs_data_set_default_double(s,"taper",30);
- obs_data_set_default_int(s,"ink_color",0xff2f2315);obs_data_set_default_int(s,"mouse_pressure",5);obs_data_set_default_int(s,"quality",2);obs_data_set_default_double(s,"pressure_max",255);obs_data_set_default_bool(s,"board_erase",true);
+ obs_data_set_default_int(s,"ink_color",0xff2f2315);obs_data_set_default_int(s,"mouse_pressure",5);obs_data_set_default_int(s,"quality",2);obs_data_set_default_double(s,"pressure_max",255);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",true);obs_data_set_default_bool(s,"request_capture",false);obs_data_set_default_int(s,"transport",0);
 }
 void save(Source*d){
  QImage out;QString dir;
@@ -98,18 +98,26 @@ void*create(obs_data_t*s,obs_source_t*source){
  for(size_t i=0;i<d->hotkeys.size();++i){d->contexts[i]={d,static_cast<Action>(i)};std::string name="boogieboard."+std::string(names[i]);d->hotkeys[i]=obs_hotkey_register_source(source,name.c_str(),labels[i],hotkey,&d->contexts[i]);}
  return d;
 }
-void destroy(void*opaque){auto*d=static_cast<Source*>(opaque);for(auto h:d->hotkeys)if(h!=OBS_INVALID_HOTKEY_ID)obs_hotkey_unregister(h);d->bluetooth.stop();obs_enter_graphics();if(d->tex)gs_texture_destroy(d->tex);obs_leave_graphics();delete d;}
+void destroy(void*opaque){auto*d=static_cast<Source*>(opaque);for(auto h:d->hotkeys)if(h!=OBS_INVALID_HOTKEY_ID)obs_hotkey_unregister(h);d->bluetooth.stop();d->hid.stop();obs_enter_graphics();if(d->tex)gs_texture_destroy(d->tex);obs_leave_graphics();delete d;}
 void receive(Source*d,syncproto::Report r){
  std::lock_guard<std::mutex>l(d->mutex);
  if(d->board_erase&&(r.flags&0x20)&&!(d->last_flags&0x20)){d->doc.clear();d->cache.invalidate();++d->change;}
  d->last_flags=r.flags;auto s=syncproto::normalize(r,ink::Origin::Bluetooth,nowms(),d->pressure_max);if(d->doc.push(s,d->color))++d->change;
 }
+void receive_hid(Source*d,ink::Sample s,uint8_t flags){
+ std::lock_guard<std::mutex>l(d->mutex);if(d->board_erase&&(flags&0x20)&&!(d->last_flags&0x20)){d->doc.clear();d->cache.invalidate();++d->change;}d->last_flags=flags;if(d->doc.push(s,d->color))++d->change;
+}
 bool connect_clicked(obs_properties_t*,obs_property_t*,void*opaque){
- auto*d=static_cast<Source*>(opaque);if(!d)return false;std::string address;{std::lock_guard<std::mutex>l(d->mutex);address=d->address;d->last_flags=0;}
- d->bluetooth.start(address,[d](auto r){receive(d,r);},[d](std::string m){blog(LOG_INFO,"[Boogieboard] %s",m.c_str());if(m.find("disconnected")==0||m.find("Bluetooth disconnected")==0){std::lock_guard<std::mutex>l(d->mutex);if(d->doc.end(ink::Origin::Bluetooth))++d->change;}});
+ auto*d=static_cast<Source*>(opaque);if(!d)return false;std::string address;int transport;bool verbose,request_capture;double pressure_max;
+ d->bluetooth.stop();d->hid.stop();{std::lock_guard<std::mutex>l(d->mutex);address=d->address;d->last_flags=0;transport=d->transport;verbose=d->verbose;request_capture=d->request_capture;pressure_max=d->pressure_max;
+ if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}
+ auto log=[d](std::string m){blog(LOG_INFO,"[Boogieboard] %s",m.c_str());if(m.find("disconnected")!=std::string::npos){std::lock_guard<std::mutex>l(d->mutex);if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}};
+ blog(LOG_INFO,"[Boogieboard] Starting input transport=%d verbose=%d optional_capture=%d",transport,verbose,request_capture);
+ if(transport==1)d->bluetooth.start(address,verbose,[d](auto r){receive(d,r);},log);
+ else d->hid.start(transport==2,verbose,request_capture,pressure_max,[d](ink::Sample s,uint8_t f){receive_hid(d,s,f);},log);
  return false;
 }
-bool disconnect_clicked(obs_properties_t*,obs_property_t*,void*opaque){auto*d=static_cast<Source*>(opaque);if(!d)return false;d->bluetooth.stop();std::lock_guard<std::mutex>l(d->mutex);if(d->doc.end(ink::Origin::Bluetooth))++d->change;return false;}
+bool disconnect_clicked(obs_properties_t*,obs_property_t*,void*opaque){auto*d=static_cast<Source*>(opaque);if(!d)return false;d->bluetooth.stop();d->hid.stop();std::lock_guard<std::mutex>l(d->mutex);if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;return false;}
 bool clear_clicked(obs_properties_t*,obs_property_t*,void*opaque){if(opaque)act(static_cast<Source*>(opaque),Action::Clear);return false;}
 bool save_clicked(obs_properties_t*,obs_property_t*,void*opaque){if(opaque)act(static_cast<Source*>(opaque),Action::Save);return false;}
 bool preset_clicked(obs_properties_t*,obs_property_t*,void*opaque){
@@ -140,9 +148,12 @@ obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
  obs_properties_add_float_slider(b,"width","Maximum width",1,36,.5);obs_properties_add_float_slider(b,"nib","Nib angle",0,180,1);obs_properties_add_float_slider(b,"aspect","Nib shape",.12,1,.01);obs_properties_add_float_slider(b,"smoothing","Stroke smoothing (%)",0,100,1);obs_properties_add_float_slider(b,"stabilization","Hand stabilization (%)",0,100,1);obs_properties_add_float_slider(b,"response","Pressure response (%)",0,100,1);obs_properties_add_float_slider(b,"speed","Speed influence (%)",0,100,1);obs_properties_add_float_slider(b,"polish","Contour polish (%)",0,100,1);obs_properties_add_float_slider(b,"taper","Tip taper (%)",0,100,1);
  obs_properties_add_group(p,"brush","Calligraphy",OBS_GROUP_NORMAL,b);
  auto*q=obs_properties_add_list(p,"quality","Raster quality",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);obs_property_list_add_int(q,"1x",1);obs_property_list_add_int(q,"2x (recommended)",2);obs_property_list_add_int(q,"4x (maximum; 2x while drawing)",4);
- auto*bt=obs_properties_create();obs_properties_add_text(bt,"bt_address","Paired Sync MAC (blank = auto)",OBS_TEXT_DEFAULT);obs_properties_add_float_slider(bt,"pressure_max","Hardware pressure maximum (calibrate)",1,2048,1);
- obs_properties_add_bool(bt,"board_erase","Mirror physical erase");obs_properties_add_button2(bt,"bt_connect","Connect Bluetooth (close VDC first)",connect_clicked,opaque);obs_properties_add_button2(bt,"bt_disconnect","Disconnect Bluetooth",disconnect_clicked,opaque);
- obs_properties_add_text(bt,"bt_info","Experimental: HID-over-SPP RFCOMM capture. Pair in Windows first; read OBS log for connection status. USB transport will be added after hardware validation.",OBS_TEXT_INFO);obs_properties_add_group(p,"bluetooth","Bluetooth input",OBS_GROUP_NORMAL,bt);
+ auto*bt=obs_properties_create();auto*tr=obs_properties_add_list(bt,"transport","Hardware transport",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);obs_property_list_add_int(tr,"Bluetooth HID (recommended diagnostic)",0);obs_property_list_add_int(tr,"Bluetooth RFCOMM (HID over SPP)",1);obs_property_list_add_int(tr,"USB HID (experimental)",2);
+ obs_properties_add_bool(bt,"verbose","Verbose Logging (all incoming packets)");
+ obs_properties_add_bool(bt,"request_capture","Optional HID capture request (vendor report 5; off by default)");
+ obs_properties_add_text(bt,"bt_address","Paired Sync MAC (blank = auto)",OBS_TEXT_DEFAULT);obs_properties_add_float_slider(bt,"pressure_max","Hardware pressure maximum (calibrate)",1,2048,1);
+ obs_properties_add_bool(bt,"board_erase","Mirror physical erase");obs_properties_add_button2(bt,"bt_connect","Connect hardware (close VDC first)",connect_clicked,opaque);obs_properties_add_button2(bt,"bt_disconnect","Disconnect hardware",disconnect_clicked,opaque);
+ obs_properties_add_text(bt,"bt_info","Experimental Windows HID and RFCOMM input. Pair Bluetooth in Windows first. Close VDC completely before connecting. Read OBS log for device caps, raw packets, and normalized pen values. USB capture remains unvalidated.",OBS_TEXT_INFO);obs_properties_add_group(p,"bluetooth","Hardware input",OBS_GROUP_NORMAL,bt);
  obs_properties_add_path(p,"save_dir","PNG save folder (default Pictures)",OBS_PATH_DIRECTORY,nullptr,nullptr);return p;
 }
 void render(void*opaque,gs_effect_t*){
