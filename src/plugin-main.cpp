@@ -21,6 +21,7 @@
 #include <QPointer>
 #include <QPixmap>
 #include <vector>
+#include <memory>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -108,7 +109,7 @@ struct Source {
  uint64_t revision=1,change=1,rendered=0;uint32_t color=0xff000000,color2=0xff0000ff;int quality=4;
  bool mouse_down=false,have_mouse=false,raw_preview=false;double mx=0,my=0;bool board_erase=true;
  std::string address,save_dir;double pressure_max=430,minimum_pen_pressure=.035;uint8_t last_flags=0;syncproto::PenColorToggle pen_color;syncproto::SaveButton save_button;
- BluetoothInput bluetooth;HidInput hid;int transport=0;bool verbose=false,request_capture=true;
+ BluetoothInput bluetooth;HidInput hid;ObexProbe obex;int transport=0;bool verbose=false,request_capture=true;
  ConnectionState connection=ConnectionState::Disconnected;
  ConnectionLog connection_log;bool stopping_hardware=false;
  bool show_pen_pointer=false;PenPointer pen_pointer;UiStatus ui_status;
@@ -177,7 +178,7 @@ void hotkey(void*data,obs_hotkey_id,obs_hotkey_t*,bool pressed){if(pressed){auto
 void start_hardware(Source*d);
 void stop_hardware(Source*d){
  {std::lock_guard<std::mutex>l(d->mutex);d->stopping_hardware=true;}
- d->bluetooth.stop();d->hid.stop();
+ d->bluetooth.stop();d->hid.stop();d->obex.stop();
 }
 void*create(obs_data_t*s,obs_source_t*source){
  auto*d=new Source(source);update(d,s);register_ui_status(&d->ui_status);
@@ -232,10 +233,13 @@ void start_hardware(Source*d){std::string address;int transport;bool verbose,req
  auto log=[d](std::string m){bool verbose_now;{std::lock_guard<std::mutex>l(d->mutex);verbose_now=d->verbose;}if(verbose_now)blog(LOG_INFO,"[Boogieboard] %s",m.c_str());};
  blog(LOG_INFO,"[Boogieboard] Connecting via %s",transport==2?"USB":"Bluetooth");
  if(verbose)blog(LOG_INFO,"[Boogieboard] Starting input transport=%d verbose=%d optional_capture=%d",transport,verbose,request_capture);
- auto connection=[d](ConnectionState state){std::lock_guard<std::mutex>l(d->mutex);d->connection=state;d->pen_pointer.reset();
+ auto connection=[d,address,verbose,log,probe_started=std::make_shared<std::atomic<bool>>(false)](ConnectionState state){bool probe=false;{std::lock_guard<std::mutex>l(d->mutex);d->connection=state;d->pen_pointer.reset();
   auto message=d->connection_log.transition(state,d->stopping_hardware);if(!message.empty())blog(LOG_INFO,"[Boogieboard] %s",message.c_str());
   if(state==ConnectionState::Disconnected){if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}
   if(state==ConnectionState::Bluetooth||state==ConnectionState::Usb){d->last_flags=0;d->pen_color.reconnect();d->save_button.reconnect();}publish_ui_status(d);
+  probe=state==ConnectionState::Bluetooth&&verbose&&!d->stopping_hardware&&!probe_started->exchange(true);
+  }
+  if(probe)d->obex.start(address,log);
  };
  if(transport==1)d->bluetooth.start(address,verbose,[d](auto r){receive(d,r);},log,connection);
  else d->hid.start(transport==2,verbose,request_capture,pressure_max,[d](ink::Sample s,uint8_t f){receive_hid(d,s,f);},log,connection);

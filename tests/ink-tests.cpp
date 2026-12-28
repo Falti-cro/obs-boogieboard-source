@@ -1,5 +1,6 @@
 #include "ink.hpp"
 #include "protocol.hpp"
+#include "obex-probe.hpp"
 #include "connection.hpp"
 #include <thread>
 #include <iostream>
@@ -93,6 +94,19 @@ int main(){
  logs.reset();
  check(logs.transition(ConnectionState::Usb)=="USB connected","USB uses human readable transport");
  check(logs.transition(ConnectionState::Disconnected)=="USB connection lost. Reconnecting automatically...","USB loss");
+ // OBEX diagnostics only emit CONNECT, capability GET and DISCONNECT.
+ auto obc=obexdiag::connect_packet();
+ check(obc.size()==26&&obc[0]==0x80&&obc[2]==26&&obc[7]==0x46,"FTP target connect packet");
+ auto obg=obexdiag::capability_get(0x12345678);
+ check(obg[0]==0x83&&obg[3]==0xcb&&obexdiag::be32(obg.data()+4)==0x12345678&&obg[8]==0x42,"capability GET type header and ID");
+ check(obg.back()==0&&obexdiag::be16(obg.data()+1)==obg.size(),"capability type NUL and packet length");
+ check(obexdiag::capability_get(0x12345678,true).size()==8&&obexdiag::disconnect_packet(0x12345678)[0]==0x81,"continue and disconnect packets");
+ obexdiag::Response obr;
+ check(obexdiag::parse({0xa0,0,12,0x10,0,0x0f,0xff,0xcb,0x12,0x34,0x56,0x78},true,obr)&&obr.connection==0x12345678,"CONNECT response parser");
+ check(obexdiag::parse({0x90,0,9,0x48,0,6,'a','b','c'},false,obr)&&obr.body==obexdiag::Bytes{'a','b','c'},"CONTINUE body parser");
+ check(obexdiag::parse({0xa0,0,8,0x49,0,5,'d','e'},false,obr)&&obr.body==obexdiag::Bytes{'d','e'},"END BODY parser");
+ check(!obexdiag::parse({0xa0,0,8,0x49,0,9,'d','e'},false,obr),"malformed lengths rejected");
+ check(obexdiag::parse({0xc4,0,3},false,obr)&&obr.code==0xc4,"not-found response handled");
  // Retry failed, then successful, then failed sessions. Never retry a manual stop.
  std::atomic<bool> stop{false};RetryWait retry;int attempts=0;std::vector<bool> quiet;
  reconnect_until_stopped(stop,retry,[&](bool q,bool&connected){

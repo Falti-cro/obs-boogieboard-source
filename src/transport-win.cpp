@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <bluetoothapis.h>
 #include "transport.hpp"
+#include "obex-probe.hpp"
 #include <chrono>
 #include <cctype>
 #include <cwchar>
@@ -57,5 +58,86 @@ void BluetoothInput::start(std::string address,bool verbose,Receive receive,Stat
   if(stop_){std::atomic<bool> finishing{false};send_all(s,syncproto::mode(5),finishing);}
   cleanup(s);status("Bluetooth disconnected ("+std::to_string(decoder.valid)+" valid reports, "+std::to_string(decoder.bad)+" bad CRC/framing)");
   }); // a fresh connection session, with fresh handles and decoder
+ });
+}
+
+namespace {
+constexpr GUID obex_ftp_service={0x00001106,0x0000,0x1000,{0x80,0x00,0x00,0x80,0x5f,0x9b,0x34,0xfb}};
+using Deadline=std::chrono::steady_clock::time_point;
+bool wait_socket(SOCKET s,bool write,std::atomic<bool>&stop,Deadline until){
+ while(!stop&&std::chrono::steady_clock::now()<until){
+  fd_set io,errors;FD_ZERO(&io);FD_ZERO(&errors);FD_SET(s,&io);FD_SET(s,&errors);
+  timeval tv{0,100000};int n=select(0,write?nullptr:&io,write?&io:nullptr,&errors,&tv);
+  if(n<0||FD_ISSET(s,&errors))return false;
+  if(n>0&&FD_ISSET(s,&io))return true;
+ }
+ return false;
+}
+bool receive_exact(SOCKET s,uint8_t*data,size_t size,std::atomic<bool>&stop,Deadline until){
+ size_t off=0;
+ while(off<size&&!stop&&std::chrono::steady_clock::now()<until){
+  int n=recv(s,reinterpret_cast<char*>(data+off),int(size-off),0);
+  if(n>0){off+=size_t(n);continue;}
+  if(n==0||WSAGetLastError()!=WSAEWOULDBLOCK)return false;
+  if(!wait_socket(s,false,stop,until))return false;
+ }
+ return off==size;
+}
+bool receive_obex(SOCKET s,obexdiag::Bytes&packet,std::atomic<bool>&stop){
+ auto until=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+ uint8_t h[3];if(!receive_exact(s,h,3,stop,until))return false;
+ size_t n=obexdiag::be16(h+1);if(n<3||n>obexdiag::max_packet)return false;
+ packet.assign(h,h+3);packet.resize(n);return receive_exact(s,packet.data()+3,n-3,stop,until);
+}
+struct ObexSocket {
+ SOCKET s=INVALID_SOCKET;bool winsock=false;
+ ~ObexSocket(){if(s!=INVALID_SOCKET)closesocket(s);if(winsock)WSACleanup();}
+};
+}
+void ObexProbe::start(std::string address,BluetoothInput::Status status){
+ stop();stop_=false;
+ thread_=std::thread([this,address=std::move(address),status=std::move(status)](){
+  status("OBEX capability diagnostic: opening read-only Bluetooth FTP session");
+  ObexSocket socket;WSADATA w{};
+  if(WSAStartup(MAKEWORD(2,2),&w)!=0){status("OBEX capability: Winsock startup failed");return;}socket.winsock=true;
+  const auto addr=find_board(address);if(!addr){status("OBEX capability: no unique paired Sync device found");return;}
+  socket.s=::socket(AF_BTH,SOCK_STREAM,BTHPROTO_RFCOMM);if(socket.s==INVALID_SOCKET){status("OBEX capability: socket error "+std::to_string(WSAGetLastError()));return;}
+  u_long nb=1;ioctlsocket(socket.s,FIONBIO,&nb);
+  SOCKADDR_BTH remote{};remote.addressFamily=AF_BTH;remote.btAddr=addr;remote.serviceClassId=obex_ftp_service;remote.port=0;
+  int rv=connect(socket.s,reinterpret_cast<SOCKADDR*>(&remote),sizeof(remote));
+  if(rv==SOCKET_ERROR){
+   int err=WSAGetLastError();
+   if(err!=WSAEWOULDBLOCK&&err!=WSAEINPROGRESS){status("OBEX capability: FTP connect failed, Windows error "+std::to_string(err));return;}
+   if(!wait_socket(socket.s,true,stop_,std::chrono::steady_clock::now()+std::chrono::seconds(8))){if(!stop_)status("OBEX capability: FTP connection timed out or rejected");return;}
+   int result=0,len=sizeof(result);if(getsockopt(socket.s,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&result),&len)==SOCKET_ERROR||result){status("OBEX capability: FTP connect failed, Windows error "+std::to_string(result?result:WSAGetLastError()));return;}
+  }
+  auto exchange=[&](const obexdiag::Bytes&request,bool is_connect,obexdiag::Response&response){
+   if(stop_)return false;
+   status("OBEX capability TX "+obexdiag::hex(request));
+   if(!send_all(socket.s,request,stop_)){if(!stop_)status("OBEX capability: send failed");return false;}
+   obexdiag::Bytes raw;
+   if(!receive_obex(socket.s,raw,stop_)){if(!stop_)status("OBEX capability: response absent, incomplete or exceeded packet limit");return false;}
+   status("OBEX capability RX "+obexdiag::hex(raw));
+   if(!obexdiag::parse(raw,is_connect,response)){status("OBEX capability: invalid response headers");return false;}
+   return true;
+  };
+  obexdiag::Response response;
+  if(!exchange(obexdiag::connect_packet(),true,response))return;
+  if(response.code!=0xa0){status("OBEX capability: CONNECT not accepted, response "+obexdiag::hex({response.code}));return;}
+  const auto id=response.connection;
+  if(!id)status("OBEX capability: no connection ID returned; trying GET without ID");
+  obexdiag::Bytes body;
+  bool successful=false,continuation=false;
+  for(int n=0;n<16&&!stop_;++n){
+   if(!exchange(obexdiag::capability_get(id,continuation),false,response))break;
+   if(response.body.size()>obexdiag::max_body-body.size()){status("OBEX capability: response exceeded 64 KiB limit");break;}
+   body.insert(body.end(),response.body.begin(),response.body.end());
+   if(response.code==0xa0){successful=true;break;}
+   if(response.code!=0x90){status("OBEX capability GET rejected with response "+obexdiag::hex({response.code}));break;}
+   continuation=true;
+  }
+  if(successful){status("OBEX capability GET succeeded, body size="+std::to_string(body.size()));if(body.empty())status("OBEX capability response has no body");else{status("OBEX capability body hex: "+obexdiag::hex(body));status("OBEX capability body text: "+obexdiag::readable_body(body));}}
+  else if(!stop_)status("OBEX capability object unavailable (no battery information inferred)");
+  if(!stop_){obexdiag::Response closed;exchange(obexdiag::disconnect_packet(id),false,closed);}
  });
 }
