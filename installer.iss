@@ -1,6 +1,6 @@
 #define MyAppName "Boogieboard"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.10"
+  #define MyAppVersion "0.1.11"
 #endif
 [Setup]
 AppId={{8927DBD7-B9A4-48A6-8C70-401954A57C6B}

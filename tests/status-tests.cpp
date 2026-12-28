@@ -27,6 +27,11 @@ int main(){
  auto red=status_sprite(ConnectionState::Bluetooth,false,Qt::red);
  check(black.pixelColor(75,26)==QColor(Qt::black)&&red.pixelColor(75,26)==QColor(Qt::red),"swatch changes on pen toggle");
  check(status_sprite(ConnectionState::Disconnected,false,Qt::black)!=status_sprite(ConnectionState::Disconnected,true,Qt::black),"USB vs Bluetooth disconnected icons");
+ SaveFlash save;check(!save.visible(1000),"no icon until save succeeds");
+ save.record(false,1000);check(!save.visible(1000),"failed save stays hidden");
+ save.record(true,1000);check(save.visible(1000)&&save.visible(2199)&&!save.visible(2200),"success icon lasts 1.2 seconds");
+ save.record(true,3000);save.record(true,3500);check(save.visible(4699)&&!save.visible(4700),"new save extends display");
+ auto disk=save_sprite();check(disk.size()==QSize(save_icon_size,save_icon_size)&&disk.pixelColor(0,0).alpha()==0&&disk.pixelColor(24,37).green()>150,"transparent floppy disk sprite");
  auto cursor=pen_sprite();check(cursor.size()==QSize(pen_size,pen_size),"pen sprite size");
  check(cursor.pixelColor(pen_tip_x,pen_tip_y).alpha()>0,"pen tip anchor");
  check(cursor.pixelColor(0,0).alpha()==0,"transparent outside pen");

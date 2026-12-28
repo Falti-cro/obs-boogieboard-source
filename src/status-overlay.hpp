@@ -68,6 +68,27 @@ inline QImage pen_sprite(){
  p.drawLine(QPointF(32,8),QPointF(42,18));
  p.end();return image;
 }
+// A brief acknowledgement of a successful PNG commit, independent of ink.
+constexpr int save_icon_size=48;
+struct SaveFlash {
+ double until_ms=0;
+ void record(bool success,double now_ms){if(success)until_ms=now_ms+1200.;}
+ bool visible(double now_ms)const{return until_ms>now_ms;}
+};
+inline QImage save_sprite(){
+ QImage image(save_icon_size,save_icon_size,QImage::Format_RGBA8888_Premultiplied);image.fill(Qt::transparent);
+ QPainter p(&image);p.setRenderHint(QPainter::Antialiasing,true);
+ QPainterPath body;
+ body.moveTo(6,5);body.lineTo(34,5);body.lineTo(42,13);body.lineTo(42,42);body.lineTo(6,42);body.closeSubpath();
+ p.setPen(QPen(QColor(15,15,15,235),5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+ p.setBrush(QColor(36,43,48));p.drawPath(body);
+ p.setPen(QPen(QColor(250,250,250),2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));p.drawPath(body);
+ p.setPen(Qt::NoPen);p.setBrush(QColor(230,235,237));p.drawRoundedRect(QRectF(13,6,19,14),1,1);
+ p.setBrush(QColor(36,43,48));p.drawRect(QRectF(25,7,4,10));
+ p.setBrush(QColor(80,213,122));p.drawRoundedRect(QRectF(12,26,24,14),2,2);
+ p.setPen(QPen(QColor(24,62,38),2));p.drawLine(QPointF(17,31),QPointF(31,31));p.drawLine(QPointF(17,35),QPointF(31,35));
+ p.end();return image;
+}
 // The vendor digitizer's RDY flag is hover/proximity. Plain HID pen reports
 // may only advertise contact. Expire stale positions if no out-of-range report
 // arrives (e.g. power-off or pen removed from detection range).
