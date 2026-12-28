@@ -68,7 +68,7 @@ struct Source {
  std::string address,save_dir;double pressure_max=430,minimum_pen_pressure=.035;uint8_t last_flags=0;syncproto::PenColorToggle pen_color;syncproto::SaveButton save_button;
  BluetoothInput bluetooth;HidInput hid;int transport=0;bool verbose=false,request_capture=true;
  ConnectionState connection=ConnectionState::Disconnected,rendered_connection=ConnectionState::Disconnected;
- bool show_connection=true,show_pen_pointer=false,rendered_usb=false;
+ bool show_connection=true,show_pen_pointer=false,rendered_usb=false,portrait_icons=false,rendered_portrait=false,rendered_save_portrait=false;
  uint32_t rendered_ink=0;PenPointer pen_pointer;SaveFlash save_flash;
  gs_texture_t*tex=nullptr,*status_tex=nullptr,*pen_tex=nullptr,*save_tex=nullptr;QImage image;
  std::array<obs_hotkey_id,7> hotkeys{};
@@ -82,7 +82,7 @@ ink::Brush read_brush(obs_data_t*s){return {
  ink::clamp(obs_data_get_double(s,"response")/100,0,1),ink::clamp(obs_data_get_double(s,"speed")/100,0,1),ink::clamp(obs_data_get_double(s,"polish")/100,0,1),ink::clamp(obs_data_get_double(s,"taper")/100,0,1)};}
 void update(void*opaque,obs_data_t*s){
  auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex> l(d->mutex);
- d->brush=read_brush(s);d->raw_preview=obs_data_get_bool(s,"raw_preview");d->show_connection=obs_data_get_bool(s,"show_connection");d->show_pen_pointer=obs_data_get_bool(s,"show_pen_pointer");d->color=uint32_t(obs_data_get_int(s,"ink_color"));d->color2=uint32_t(obs_data_get_int(s,"ink_color2"));d->pressure=std::clamp(int(obs_data_get_int(s,"mouse_pressure")),1,9);
+ d->brush=read_brush(s);d->raw_preview=obs_data_get_bool(s,"raw_preview");d->show_connection=obs_data_get_bool(s,"show_connection");d->portrait_icons=obs_data_get_int(s,"icon_orientation")==1;d->show_pen_pointer=obs_data_get_bool(s,"show_pen_pointer");d->color=uint32_t(obs_data_get_int(s,"ink_color"));d->color2=uint32_t(obs_data_get_int(s,"ink_color2"));d->pressure=std::clamp(int(obs_data_get_int(s,"mouse_pressure")),1,9);
  int q=int(obs_data_get_int(s,"quality"));d->quality=(q==1||q==4)?q:2;
  d->address=obs_data_get_string(s,"bt_address");d->save_dir=obs_data_get_string(s,"save_dir");d->pressure_max=ink::clamp(obs_data_get_double(s,"pressure_max"),1,65535);d->minimum_pen_pressure=ink::clamp(obs_data_get_double(s,"minimum_pen_pressure")/100.,0.,.50);
  d->board_erase=obs_data_get_bool(s,"board_erase");d->transport=std::clamp(int(obs_data_get_int(s,"transport")),0,2);d->verbose=obs_data_get_bool(s,"verbose");d->request_capture=obs_data_get_bool(s,"request_capture");++d->revision;++d->change;
@@ -90,7 +90,7 @@ void update(void*opaque,obs_data_t*s){
 void defaults(obs_data_t*s){
  obs_data_set_default_double(s,"width",9);obs_data_set_default_double(s,"nib",107);obs_data_set_default_double(s,"aspect",.56);obs_data_set_default_double(s,"smoothing",92);obs_data_set_default_double(s,"stabilization",7);
  obs_data_set_default_double(s,"response",83);obs_data_set_default_double(s,"speed",36);obs_data_set_default_double(s,"polish",92);obs_data_set_default_double(s,"taper",29);
- obs_data_set_default_int(s,"ink_color",0xff000000);obs_data_set_default_int(s,"ink_color2",0xff0000ff);obs_data_set_default_int(s,"mouse_pressure",8);obs_data_set_default_int(s,"quality",4);obs_data_set_default_int(s,"preset",1);obs_data_set_default_bool(s,"raw_preview",false);obs_data_set_default_bool(s,"show_connection",true);obs_data_set_default_bool(s,"show_pen_pointer",false);obs_data_set_default_double(s,"pressure_max",430);obs_data_set_default_double(s,"minimum_pen_pressure",3.5);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",false);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
+ obs_data_set_default_int(s,"ink_color",0xff000000);obs_data_set_default_int(s,"ink_color2",0xff0000ff);obs_data_set_default_int(s,"mouse_pressure",8);obs_data_set_default_int(s,"quality",4);obs_data_set_default_int(s,"preset",1);obs_data_set_default_bool(s,"raw_preview",false);obs_data_set_default_bool(s,"show_connection",true);obs_data_set_default_int(s,"icon_orientation",0);obs_data_set_default_bool(s,"show_pen_pointer",false);obs_data_set_default_double(s,"pressure_max",430);obs_data_set_default_double(s,"minimum_pen_pressure",3.5);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",false);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
 }
 // Use a unique filename and publish only a completely written PNG. QSaveFile
 // protects the previous file if encoding or disk writes fail.
@@ -203,7 +203,7 @@ void mouse_click(void*opaque,const obs_mouse_event*e,int32_t type,bool up,uint32
 void mouse_move(void*opaque,const obs_mouse_event*e,bool leave){auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex>l(d->mutex);if(leave){d->mouse_down=false;if(d->doc.end(ink::Origin::Mouse))++d->change;return;}d->mx=double(e->x)/width;d->my=double(e->y)/height;d->have_mouse=true;if(d->mouse_down&&d->doc.push({d->mx,d->my,d->pressure/9.,nowms(),true,ink::Origin::Mouse},d->color))++d->change;}
 void focus(void*opaque,bool focused){if(!focused){auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex>l(d->mutex);d->mouse_down=false;if(d->doc.end(ink::Origin::Mouse))++d->change;}}
 obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
- obs_properties_add_button2(p,"clear","Clear ink",clear_clicked,opaque);obs_properties_add_button2(p,"save","Save transparent PNG",save_clicked,opaque);obs_properties_add_bool(p,"raw_preview","Raw view (comparison only; saved PNG stays polished)");obs_properties_add_bool(p,"show_connection","Show connection and current ink color");obs_properties_add_bool(p,"show_pen_pointer","Show live pen pointer (including hover)");
+ obs_properties_add_button2(p,"clear","Clear ink",clear_clicked,opaque);obs_properties_add_button2(p,"save","Save transparent PNG",save_clicked,opaque);obs_properties_add_bool(p,"raw_preview","Raw view (comparison only; saved PNG stays polished)");obs_properties_add_bool(p,"show_connection","Show connection and current ink color");auto*orientation=obs_properties_add_list(p,"icon_orientation","Icon orientation",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);obs_property_list_add_int(orientation,"Landscape",0);obs_property_list_add_int(orientation,"Portrait (OBS rotated 90° clockwise)",1);obs_properties_add_bool(p,"show_pen_pointer","Show live pen pointer (including hover)");
  obs_properties_add_text(p,"help","Right-click source → Interact to draw with mouse. Press the pen side button while in range to toggle ink colors. The board SAVE button saves a PNG without clearing. Use OBS Settings → Hotkeys for ink colors, Save PNG and Clear.",OBS_TEXT_INFO);
  obs_properties_add_color(p,"ink_color","Ink color 1 (initial)");obs_properties_add_color(p,"ink_color2","Ink color 2 (toggle with pen button)");obs_properties_add_int_slider(p,"mouse_pressure","Mouse pressure",1,9,1);
  auto*b=obs_properties_create();auto*pres=obs_properties_add_list(b,"preset","Brush preset",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
@@ -223,6 +223,7 @@ obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
 // color toggling never invalidate/resample the calligraphy cache or saved PNG.
 void upload_sprite(gs_texture_t*&tex,const QImage&image){
  if(image.isNull())return;
+ if(tex&&(gs_texture_get_width(tex)!=uint32_t(image.width())||gs_texture_get_height(tex)!=uint32_t(image.height()))){gs_texture_destroy(tex);tex=nullptr;}
  const uint8_t*data=image.constBits();
  if(!tex){const uint8_t*planes[]={data};tex=gs_texture_create(image.width(),image.height(),GS_RGBA,1,planes,GS_DYNAMIC);}
  else gs_texture_set_image(tex,data,uint32_t(image.bytesPerLine()),false);
@@ -234,25 +235,25 @@ void draw_sprite_at(gs_effect_t*e,gs_texture_t*tex,int x,int y,int sx,int sy,int
  gs_matrix_pop();
 }
 void render(void*opaque,gs_effect_t*){
- auto*d=static_cast<Source*>(opaque);QImage fresh;bool show=false,show_pen=false,show_save=false,usb=false;uint32_t ink_color=0;
+ auto*d=static_cast<Source*>(opaque);QImage fresh;bool show=false,show_pen=false,show_save=false,usb=false,portrait=false;uint32_t ink_color=0;
  ConnectionState status=ConnectionState::Disconnected;PenPointer pointer;
- {std::lock_guard<std::mutex>l(d->mutex);auto now=std::chrono::steady_clock::now();show=d->show_connection;status=d->connection;usb=d->transport==2;show_save=d->save_flash.visible(nowms());
+ {std::lock_guard<std::mutex>l(d->mutex);auto now=std::chrono::steady_clock::now();show=d->show_connection;portrait=d->portrait_icons;status=d->connection;usb=d->transport==2;show_save=d->save_flash.visible(nowms());
  ink_color=d->pen_color.secondary?d->color2:d->color;
  show_pen=d->show_pen_pointer&&(status==ConnectionState::Bluetooth||status==ConnectionState::Usb)&&d->pen_pointer.visible(nowms());pointer=d->pen_pointer;
  if(d->change!=d->rendered&&(!d->doc.active||now-d->last_render>=std::chrono::milliseconds(30))){fresh=d->cache.render(d->doc,d->brush,d->quality,d->revision,false,d->raw_preview);if(!fresh.isNull()){d->rendered=d->change;d->last_render=now;}}}
  if(!fresh.isNull()){d->image=fresh;upload_sprite(d->tex,d->image);}
- if(show&&(!d->status_tex||status!=d->rendered_connection||usb!=d->rendered_usb||ink_color!=d->rendered_ink)){
-  upload_sprite(d->status_tex,status_sprite(status,usb,color_from_obs(ink_color)));
-  d->rendered_connection=status;d->rendered_usb=usb;d->rendered_ink=ink_color;
+ if(show&&(!d->status_tex||status!=d->rendered_connection||usb!=d->rendered_usb||ink_color!=d->rendered_ink||portrait!=d->rendered_portrait)){
+  upload_sprite(d->status_tex,orient_overlay(status_sprite(status,usb,color_from_obs(ink_color)),portrait));
+  d->rendered_connection=status;d->rendered_usb=usb;d->rendered_ink=ink_color;d->rendered_portrait=portrait;
  }
  if(show_pen&&!d->pen_tex)upload_sprite(d->pen_tex,pen_sprite());
- if(show_save&&!d->save_tex)upload_sprite(d->save_tex,save_sprite());
+ if(show_save&&(!d->save_tex||portrait!=d->rendered_save_portrait)){upload_sprite(d->save_tex,orient_overlay(save_sprite(),portrait));d->rendered_save_portrait=portrait;}
  if(!d->tex)return;
  gs_effect_t*e=obs_get_base_effect(OBS_EFFECT_DEFAULT);gs_eparam_t*param=gs_effect_get_param_by_name(e,"image");gs_effect_set_texture(param,d->tex);
  gs_blend_state_push();gs_enable_blending(true);gs_blend_function_separate(GS_BLEND_ONE,GS_BLEND_INVSRCALPHA,GS_BLEND_ONE,GS_BLEND_INVSRCALPHA);
  while(gs_effect_loop(e,"Draw"))gs_draw_sprite(d->tex,0,width,height);
- if(show)draw_sprite_at(e,d->status_tex,10,int(height)-60,0,0,status_width,status_height);
- if(show_save)draw_sprite_at(e,d->save_tex,show?116:10,int(height)-58,0,0,save_icon_size,save_icon_size);
+ if(show){auto r=status_region(portrait,int(width),int(height));draw_sprite_at(e,d->status_tex,r.x,r.y,0,0,r.w,r.h);}
+ if(show_save){auto r=save_region(portrait,show,int(width),int(height));draw_sprite_at(e,d->save_tex,r.x,r.y,0,0,r.w,r.h);}
  if(show_pen){const auto r=pen_region(pointer.x,pointer.y,int(width),int(height));draw_sprite_at(e,d->pen_tex,r.x,r.y,r.sx,r.sy,r.w,r.h);}
  gs_blend_state_pop();
 }

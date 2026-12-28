@@ -29,9 +29,25 @@ int main(){
  check(status_sprite(ConnectionState::Disconnected,false,Qt::black)!=status_sprite(ConnectionState::Disconnected,true,Qt::black),"USB vs Bluetooth disconnected icons");
  SaveFlash save;check(!save.visible(1000),"no icon until save succeeds");
  save.record(false,1000);check(!save.visible(1000),"failed save stays hidden");
- save.record(true,1000);check(save.visible(1000)&&save.visible(2199)&&!save.visible(2200),"success icon lasts 1.2 seconds");
- save.record(true,3000);save.record(true,3500);check(save.visible(4699)&&!save.visible(4700),"new save extends display");
+ save.record(true,1000);check(save.visible(1000)&&save.visible(1999)&&!save.visible(2000),"success icon lasts one second");
+ save.record(true,3000);save.record(true,3500);check(save.visible(4499)&&!save.visible(4500),"new save extends display");
  auto disk=save_sprite();check(disk.size()==QSize(save_icon_size,save_icon_size)&&disk.pixelColor(0,0).alpha()==0&&disk.pixelColor(24,37).green()>150,"transparent floppy disk sprite");
+ // Manual portrait uses the inverse of the OBS clockwise scene transform.
+ auto badge=status_sprite(ConnectionState::Bluetooth,false,Qt::red);
+ auto turn=orient_overlay(badge,true);
+ check(turn.size()==QSize(status_height,status_width),"portrait dimensions swapped");
+ check(turn.pixelColor(26,24)==QColor(Qt::red),"swatch is above Bluetooth in source");
+ check(turn.transformed(QTransform().rotate(90),Qt::FastTransformation)==badge,"OBS rotation restores both symbols exactly");
+ auto disk_turn=orient_overlay(disk,true);
+ check(disk_turn.transformed(QTransform().rotate(90),Qt::FastTransformation)==disk,"diskette upright after OBS rotation");
+ const auto a=status_region(false,2000,1376),v=status_region(true,2000,1376);
+ const auto s=save_region(false,true,2000,1376),zs=save_region(true,true,2000,1376);
+ check(a.x==10&&a.y==1316&&a.w==100&&a.h==52,"landscape unchanged");
+ check(v.x==1940&&v.y==1266&&v.w==52&&v.h==100,"portrait stack at lower right");
+ check(zs.x==1942&&zs.y==1212&&zs.y+zs.h<v.y,"diskette above swatch");
+ check(1376-v.y-v.h==10&&v.x==2000-60,"status restored to lower left");
+ check(1376-zs.y-zs.h==s.x&&zs.x==2000-58,"save restored after status");
+ check(save_region(true,false,2000,1376).y==1318,"lone portrait save stays in lower corner");
  auto cursor=pen_sprite();check(cursor.size()==QSize(pen_size,pen_size),"pen sprite size");
  check(cursor.pixelColor(pen_tip_x,pen_tip_y).alpha()>0,"pen tip anchor");
  check(cursor.pixelColor(0,0).alpha()==0,"transparent outside pen");

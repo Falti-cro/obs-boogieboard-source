@@ -4,6 +4,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QColor>
+#include <QTransform>
 #include <algorithm>
 #include <cmath>
 
@@ -72,7 +73,7 @@ inline QImage pen_sprite(){
 constexpr int save_icon_size=48;
 struct SaveFlash {
  double until_ms=0;
- void record(bool success,double now_ms){if(success)until_ms=now_ms+1200.;}
+ void record(bool success,double now_ms){if(success)until_ms=now_ms+1000.;}
  bool visible(double now_ms)const{return until_ms>now_ms;}
 };
 inline QImage save_sprite(){
@@ -88,6 +89,26 @@ inline QImage save_sprite(){
  p.setBrush(QColor(80,213,122));p.drawRoundedRect(QRectF(12,26,24,14),2,2);
  p.setPen(QPen(QColor(24,62,38),2));p.drawLine(QPointF(17,31),QPointF(31,31));p.drawLine(QPointF(17,35),QPointF(31,35));
  p.end();return image;
+}
+// Portrait is for a source rotated +90 degrees clockwise in OBS. Design
+// the panel in final screen coordinates, then map its rectangle and pixels
+// back into the original landscape canvas (inverse 90-degree rotation).
+struct OverlayRegion {int x,y,w,h;};
+inline OverlayRegion inverse_portrait(OverlayRegion r,int canvas_height){
+ return {r.y,canvas_height-r.x-r.w,r.h,r.w};
+}
+inline OverlayRegion status_region(bool portrait,int width,int height){
+ if(portrait)return inverse_portrait({10,width-60,status_width,status_height},height);
+ return {10,height-60,status_width,status_height};
+}
+inline OverlayRegion save_region(bool portrait,bool status_visible,int width,int height){
+ int x=status_visible?116:10;
+ if(portrait)return inverse_portrait({x,width-58,save_icon_size,save_icon_size},height);
+ return {x,height-58,save_icon_size,save_icon_size};
+}
+inline QImage orient_overlay(const QImage& image,bool portrait){
+ if(!portrait)return image;
+ return image.transformed(QTransform().rotate(-90),Qt::FastTransformation).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
 }
 // The vendor digitizer's RDY flag is hover/proximity. Plain HID pen reports
 // may only advertise contact. Expire stale positions if no out-of-range report
