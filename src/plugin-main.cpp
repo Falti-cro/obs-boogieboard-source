@@ -1,4 +1,5 @@
 #include <obs-module.h>
+#include <obs-frontend-api.h>
 #include <graphics/graphics.h>
 #include "ink.hpp"
 #include "transport.hpp"
@@ -13,6 +14,13 @@
 #include <QStandardPaths>
 #include <QSaveFile>
 #include <QFileInfo>
+#include <QMainWindow>
+#include <QStatusBar>
+#include <QLabel>
+#include <QTimer>
+#include <QPointer>
+#include <QPixmap>
+#include <vector>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -62,37 +70,76 @@ struct PainterCache {
  }
 };
 enum class Action {Black,Red,Green,Blue,White,Save,Clear};
+// Separate lightweight snapshot for the OBS GUI (never locks the ink renderer).
+struct UiStatus {
+ std::mutex mutex;
+ ConnectionState connection=ConnectionState::Disconnected;
+ bool usb=false;uint32_t color=0xff000000;double activity=0;SaveFlash save;
+};
+std::mutex ui_registry_mutex;
+std::vector<UiStatus*> ui_registry;
+QPointer<QLabel> status_label;
+void register_ui_status(UiStatus*status){
+ std::lock_guard<std::mutex>l(ui_registry_mutex);ui_registry.push_back(status);
+}
+void unregister_ui_status(UiStatus*status){
+ std::lock_guard<std::mutex>l(ui_registry_mutex);
+ ui_registry.erase(std::remove(ui_registry.begin(),ui_registry.end(),status),ui_registry.end());
+}
+struct UiSnapshot {
+ bool present=false,usb=false,saved=false;ConnectionState connection=ConnectionState::Disconnected;uint32_t color=0xff000000;
+};
+bool connected(ConnectionState state){return state==ConnectionState::Bluetooth||state==ConnectionState::Usb;}
+UiSnapshot statusbar_snapshot(){
+ UiSnapshot result;double newest=-1;bool saved=false;const double now=nowms();
+ std::lock_guard<std::mutex>l(ui_registry_mutex);
+ for(auto*entry:ui_registry){
+  std::lock_guard<std::mutex>q(entry->mutex);
+  saved=saved||entry->save.visible(now);
+  if(!result.present||(connected(entry->connection)&&!connected(result.connection))||
+     (connected(entry->connection)==connected(result.connection)&&entry->activity>=newest)){
+   result.present=true;result.connection=entry->connection;result.usb=entry->usb;result.color=entry->color;newest=entry->activity;
+  }
+ }
+ result.saved=saved;return result;
+}
 struct Source {
  obs_source_t*source=nullptr;std::mutex mutex; ink::Document doc;ink::Brush brush;PainterCache cache;
  uint64_t revision=1,change=1,rendered=0;uint32_t color=0xff000000,color2=0xff0000ff;int quality=4;
  bool mouse_down=false,have_mouse=false,raw_preview=false;double mx=0,my=0;bool board_erase=true;
  std::string address,save_dir;double pressure_max=430,minimum_pen_pressure=.035;uint8_t last_flags=0;syncproto::PenColorToggle pen_color;syncproto::SaveButton save_button;
  BluetoothInput bluetooth;HidInput hid;int transport=0;bool verbose=false,request_capture=true;
- ConnectionState connection=ConnectionState::Disconnected,rendered_connection=ConnectionState::Disconnected;
+ ConnectionState connection=ConnectionState::Disconnected;
  ConnectionLog connection_log;bool stopping_hardware=false;
- bool show_connection=true,show_pen_pointer=false,rendered_usb=false,portrait_icons=false,rendered_portrait=false,rendered_save_portrait=false;
- uint32_t rendered_ink=0;PenPointer pen_pointer;SaveFlash save_flash;
- gs_texture_t*tex=nullptr,*status_tex=nullptr,*pen_tex=nullptr,*save_tex=nullptr;QImage image;
+ bool show_pen_pointer=false;PenPointer pen_pointer;UiStatus ui_status;
+ gs_texture_t*tex=nullptr,*pen_tex=nullptr;QImage image;
  std::array<obs_hotkey_id,7> hotkeys{};
  std::array<std::pair<Source*,Action>,7> contexts{};
  std::chrono::steady_clock::time_point last_render{};
  explicit Source(obs_source_t*s):source(s){hotkeys.fill(OBS_INVALID_HOTKEY_ID);}
 };
+// Caller holds Source::mutex; UI reads only its small independent snapshot.
+void publish_ui_status(Source*d,bool activity=false){
+ std::lock_guard<std::mutex>l(d->ui_status.mutex);
+ d->ui_status.connection=d->connection;d->ui_status.usb=d->transport==2;
+ d->ui_status.color=d->pen_color.secondary?d->color2:d->color;
+ if(activity)d->ui_status.activity=nowms();
+}
 ink::Brush read_brush(obs_data_t*s){return {
  ink::clamp(obs_data_get_double(s,"width"),1,36),ink::clamp(obs_data_get_double(s,"nib"),0,180),ink::clamp(obs_data_get_double(s,"aspect"),.12,1),
  ink::clamp(obs_data_get_double(s,"smoothing")/100,0,1),ink::clamp(obs_data_get_double(s,"stabilization")/100,0,1),
  ink::clamp(obs_data_get_double(s,"response")/100,0,1),ink::clamp(obs_data_get_double(s,"speed")/100,0,1),ink::clamp(obs_data_get_double(s,"polish")/100,0,1),ink::clamp(obs_data_get_double(s,"taper")/100,0,1)};}
 void update(void*opaque,obs_data_t*s){
  auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex> l(d->mutex);
- d->brush=read_brush(s);d->raw_preview=obs_data_get_bool(s,"raw_preview");d->show_connection=obs_data_get_bool(s,"show_connection");d->portrait_icons=obs_data_get_int(s,"icon_orientation")==1;d->show_pen_pointer=obs_data_get_bool(s,"show_pen_pointer");d->color=uint32_t(obs_data_get_int(s,"ink_color"));d->color2=uint32_t(obs_data_get_int(s,"ink_color2"));
+ d->brush=read_brush(s);d->raw_preview=obs_data_get_bool(s,"raw_preview");d->show_pen_pointer=obs_data_get_bool(s,"show_pen_pointer");d->color=uint32_t(obs_data_get_int(s,"ink_color"));d->color2=uint32_t(obs_data_get_int(s,"ink_color2"));
  int q=int(obs_data_get_int(s,"quality"));d->quality=(q==1||q==4)?q:2;
  d->address=obs_data_get_string(s,"bt_address");d->save_dir=obs_data_get_string(s,"save_dir");d->pressure_max=ink::clamp(obs_data_get_double(s,"pressure_max"),1,65535);d->minimum_pen_pressure=ink::clamp(obs_data_get_double(s,"minimum_pen_pressure")/100.,0.,.50);
- d->board_erase=obs_data_get_bool(s,"board_erase");d->transport=std::clamp(int(obs_data_get_int(s,"transport")),0,2);d->verbose=obs_data_get_bool(s,"verbose");d->request_capture=obs_data_get_bool(s,"request_capture");++d->revision;++d->change;
+ d->board_erase=obs_data_get_bool(s,"board_erase");d->transport=std::clamp(int(obs_data_get_int(s,"transport")),0,2);d->verbose=obs_data_get_bool(s,"verbose");d->request_capture=obs_data_get_bool(s,"request_capture");++d->revision;++d->change;publish_ui_status(d);
 }
 void defaults(obs_data_t*s){
  obs_data_set_default_double(s,"width",9);obs_data_set_default_double(s,"nib",107);obs_data_set_default_double(s,"aspect",.56);obs_data_set_default_double(s,"smoothing",92);obs_data_set_default_double(s,"stabilization",7);
  obs_data_set_default_double(s,"response",83);obs_data_set_default_double(s,"speed",36);obs_data_set_default_double(s,"polish",92);obs_data_set_default_double(s,"taper",29);
- obs_data_set_default_int(s,"ink_color",0xff000000);obs_data_set_default_int(s,"ink_color2",0xff0000ff);obs_data_set_default_int(s,"quality",4);obs_data_set_default_int(s,"preset",1);obs_data_set_default_bool(s,"raw_preview",false);obs_data_set_default_bool(s,"show_connection",true);obs_data_set_default_int(s,"icon_orientation",0);obs_data_set_default_bool(s,"show_pen_pointer",false);obs_data_set_default_double(s,"pressure_max",430);obs_data_set_default_double(s,"minimum_pen_pressure",3.5);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",false);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
+ obs_data_set_default_int(s,"ink_color",0xff000000);obs_data_set_default_int(s,"ink_color2",0xff0000ff);obs_data_set_default_int(s,"quality",4);obs_data_set_default_int(s,"preset",1);obs_data_set_default_bool(s,"raw_preview",false);obs_data_set_default_bool(s,"show_pen_pointer",false);obs_data_set_default_double(s,"pressure_max",430);obs_data_set_default_double(s,"minimum_pen_pressure",3.5);obs_data_set_default_bool(s,"board_erase",true);obs_data_set_default_bool(s,"verbose",false);obs_data_set_default_bool(s,"request_capture",true);obs_data_set_default_int(s,"transport",0);
 }
 // Use a unique filename and publish only a completely written PNG. QSaveFile
 // protects the previous file if encoding or disk writes fail.
@@ -113,7 +160,7 @@ bool save_image(const QImage&out,QString dir,SaveReason kind=SaveReason::Manual)
  blog(LOG_INFO,"[Boogieboard] %s: %s",kind==SaveReason::BeforeErase?"Page automatically saved before erase":kind==SaveReason::BoardButton?"Page saved by board SAVE button":"PNG saved",QFileInfo(path).fileName().toUtf8().constData());return true;
 }
 void notify_saved(Source*d,bool success){
- if(!success)return;std::lock_guard<std::mutex>l(d->mutex);d->save_flash.record(true,nowms());
+ if(!success)return;std::lock_guard<std::mutex>l(d->ui_status.mutex);const double now=nowms();d->ui_status.save.record(true,now);d->ui_status.activity=now;
 }
 void save(Source*d){
  QImage out;QString dir;
@@ -124,7 +171,7 @@ void act(Source*d,Action a){
  if(a==Action::Save){save(d);return;}
  uint32_t color=0;switch(a){case Action::Black:color=0xff000000;break;case Action::Red:color=0xff3021ba;break;case Action::Green:color=0xff538411;break;case Action::Blue:color=0xffba4b28;break;case Action::White:color=0xffffffff;break;default:break;}
  if(a==Action::Clear){std::lock_guard<std::mutex>l(d->mutex);d->doc.clear();d->cache.invalidate();d->mouse_down=false;++d->change;return;}
- if(color){auto*s=obs_source_get_settings(d->source);obs_data_set_int(s,"ink_color",color);obs_source_update(d->source,s);obs_data_release(s);std::lock_guard<std::mutex>l(d->mutex);d->color=color;d->pen_color.primary();}
+ if(color){auto*s=obs_source_get_settings(d->source);obs_data_set_int(s,"ink_color",color);obs_source_update(d->source,s);obs_data_release(s);std::lock_guard<std::mutex>l(d->mutex);d->color=color;d->pen_color.primary();publish_ui_status(d,true);}
 }
 void hotkey(void*data,obs_hotkey_id,obs_hotkey_t*,bool pressed){if(pressed){auto*p=static_cast<std::pair<Source*,Action>*>(data);act(p->first,p->second);}}
 void start_hardware(Source*d);
@@ -133,14 +180,14 @@ void stop_hardware(Source*d){
  d->bluetooth.stop();d->hid.stop();
 }
 void*create(obs_data_t*s,obs_source_t*source){
- auto*d=new Source(source);update(d,s);
+ auto*d=new Source(source);update(d,s);register_ui_status(&d->ui_status);
  const char* names[]={"black","red","green","blue","white","save","clear"};
  const char* labels[]={"Boogieboard: Black ink","Boogieboard: Red ink","Boogieboard: Green ink","Boogieboard: Blue ink","Boogieboard: White ink","Boogieboard: Save PNG","Boogieboard: Clear ink"};
  for(size_t i=0;i<d->hotkeys.size();++i){d->contexts[i]={d,static_cast<Action>(i)};std::string name="boogieboard."+std::string(names[i]);d->hotkeys[i]=obs_hotkey_register_source(source,name.c_str(),labels[i],hotkey,&d->contexts[i]);}
  start_hardware(d); // Connect asynchronously on every source initialization.
  return d;
 }
-void destroy(void*opaque){auto*d=static_cast<Source*>(opaque);for(auto h:d->hotkeys)if(h!=OBS_INVALID_HOTKEY_ID)obs_hotkey_unregister(h);stop_hardware(d);obs_enter_graphics();if(d->tex)gs_texture_destroy(d->tex);if(d->status_tex)gs_texture_destroy(d->status_tex);if(d->pen_tex)gs_texture_destroy(d->pen_tex);if(d->save_tex)gs_texture_destroy(d->save_tex);obs_leave_graphics();delete d;}
+void destroy(void*opaque){auto*d=static_cast<Source*>(opaque);unregister_ui_status(&d->ui_status);for(auto h:d->hotkeys)if(h!=OBS_INVALID_HOTKEY_ID)obs_hotkey_unregister(h);stop_hardware(d);obs_enter_graphics();if(d->tex)gs_texture_destroy(d->tex);if(d->pen_tex)gs_texture_destroy(d->pen_tex);obs_leave_graphics();delete d;}
 // Hardware erase-completed is received only after the physical LCD cleared.
  // The digital strokes still exist: capture the exact transparent image first,
  // write it atomically, and clear only after the save has succeeded. Repeated
@@ -156,6 +203,7 @@ void receive_sample(Source*d,const ink::Sample&s,uint8_t flags){
   const bool save_pressed=d->save_button.update(flags);
   if(!erase){
    if(d->pen_color.update(flags)&&d->verbose)blog(LOG_INFO,"[Boogieboard] Pen switched to Color %d",d->pen_color.secondary?2:1);
+   publish_ui_status(d,s.down||(flags&0x04));
    const auto color=d->pen_color.secondary?d->color2:d->color;if(d->doc.push(ink::filter_pen_start(s,d->doc,d->minimum_pen_pressure),color,true))++d->change;
    if(!save_pressed)return;
    if(d->doc.strokes.empty()){if(d->verbose)blog(LOG_INFO,"[Boogieboard] SAVE: canvas already empty");return;}
@@ -180,20 +228,20 @@ void receive(Source*d,syncproto::Report r){
 void receive_hid(Source*d,ink::Sample s,uint8_t flags){receive_sample(d,s,flags);}
 void start_hardware(Source*d){std::string address;int transport;bool verbose,request_capture;double pressure_max;
  stop_hardware(d);{std::lock_guard<std::mutex>l(d->mutex);d->stopping_hardware=false;d->connection_log.reset();address=d->address;d->last_flags=0;d->pen_color.reconnect();d->save_button.reconnect();d->connection=ConnectionState::Connecting;d->pen_pointer.reset();transport=d->transport;verbose=d->verbose;request_capture=d->request_capture;pressure_max=d->pressure_max;
- if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}
+ if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;publish_ui_status(d);}
  auto log=[d](std::string m){bool verbose_now;{std::lock_guard<std::mutex>l(d->mutex);verbose_now=d->verbose;}if(verbose_now)blog(LOG_INFO,"[Boogieboard] %s",m.c_str());};
  blog(LOG_INFO,"[Boogieboard] Connecting via %s",transport==2?"USB":"Bluetooth");
  if(verbose)blog(LOG_INFO,"[Boogieboard] Starting input transport=%d verbose=%d optional_capture=%d",transport,verbose,request_capture);
  auto connection=[d](ConnectionState state){std::lock_guard<std::mutex>l(d->mutex);d->connection=state;d->pen_pointer.reset();
   auto message=d->connection_log.transition(state,d->stopping_hardware);if(!message.empty())blog(LOG_INFO,"[Boogieboard] %s",message.c_str());
   if(state==ConnectionState::Disconnected){if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}
-  if(state==ConnectionState::Bluetooth||state==ConnectionState::Usb){d->last_flags=0;d->pen_color.reconnect();d->save_button.reconnect();}
+  if(state==ConnectionState::Bluetooth||state==ConnectionState::Usb){d->last_flags=0;d->pen_color.reconnect();d->save_button.reconnect();}publish_ui_status(d);
  };
  if(transport==1)d->bluetooth.start(address,verbose,[d](auto r){receive(d,r);},log,connection);
  else d->hid.start(transport==2,verbose,request_capture,pressure_max,[d](ink::Sample s,uint8_t f){receive_hid(d,s,f);},log,connection);
 }
 bool connect_clicked(obs_properties_t*,obs_property_t*,void*opaque){if(opaque)start_hardware(static_cast<Source*>(opaque));return false;}
-bool disconnect_clicked(obs_properties_t*,obs_property_t*,void*opaque){auto*d=static_cast<Source*>(opaque);if(!d)return false;stop_hardware(d);std::lock_guard<std::mutex>l(d->mutex);d->connection=ConnectionState::Disconnected;d->pen_pointer.reset();if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;blog(LOG_INFO,"[Boogieboard] Disconnected. Automatic reconnect stopped.");return false;}
+bool disconnect_clicked(obs_properties_t*,obs_property_t*,void*opaque){auto*d=static_cast<Source*>(opaque);if(!d)return false;stop_hardware(d);std::lock_guard<std::mutex>l(d->mutex);d->connection=ConnectionState::Disconnected;d->pen_pointer.reset();if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;publish_ui_status(d);blog(LOG_INFO,"[Boogieboard] Disconnected. Automatic reconnect stopped.");return false;}
 bool clear_clicked(obs_properties_t*,obs_property_t*,void*opaque){if(opaque)act(static_cast<Source*>(opaque),Action::Clear);return false;}
 bool save_clicked(obs_properties_t*,obs_property_t*,void*opaque){if(opaque)act(static_cast<Source*>(opaque),Action::Save);return false;}
 bool preset_clicked(obs_properties_t*,obs_property_t*,void*opaque){
@@ -212,7 +260,7 @@ void mouse_click(void*opaque,const obs_mouse_event*e,int32_t type,bool up,uint32
 void mouse_move(void*opaque,const obs_mouse_event*e,bool leave){auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex>l(d->mutex);if(leave){d->mouse_down=false;if(d->doc.end(ink::Origin::Mouse))++d->change;return;}d->mx=double(e->x)/width;d->my=double(e->y)/height;d->have_mouse=true;if(d->mouse_down&&d->doc.push({d->mx,d->my,mouse_test_pressure,nowms(),true,ink::Origin::Mouse},d->color))++d->change;}
 void focus(void*opaque,bool focused){if(!focused){auto*d=static_cast<Source*>(opaque);std::lock_guard<std::mutex>l(d->mutex);d->mouse_down=false;if(d->doc.end(ink::Origin::Mouse))++d->change;}}
 obs_properties_t*properties(void*opaque){auto*p=obs_properties_create();
- obs_properties_add_button2(p,"clear","Clear",clear_clicked,opaque);obs_properties_add_button2(p,"save","Save",save_clicked,opaque);obs_properties_add_bool(p,"raw_preview","Raw view (comparison only; saved PNG stays polished)");obs_properties_add_bool(p,"show_connection","Show connection and current ink color");auto*orientation=obs_properties_add_list(p,"icon_orientation","Icon orientation",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);obs_property_list_add_int(orientation,"Landscape",0);obs_property_list_add_int(orientation,"Portrait (OBS rotated 90° clockwise)",1);obs_properties_add_bool(p,"show_pen_pointer","Show live pen pointer (including hover)");
+ obs_properties_add_button2(p,"clear","Clear",clear_clicked,opaque);obs_properties_add_button2(p,"save","Save",save_clicked,opaque);obs_properties_add_bool(p,"raw_preview","Raw view (comparison only; saved PNG stays polished)");obs_properties_add_bool(p,"show_pen_pointer","Show live pen pointer (including hover)");
  obs_properties_add_text(p,"help","Right-click source → Interact to draw with mouse. Press the pen side button while in range to toggle ink colors. The board SAVE button saves a PNG without clearing. Use OBS Settings → Hotkeys for ink colors, Save PNG and Clear.",OBS_TEXT_INFO);
  obs_properties_add_color(p,"ink_color","Ink color 1 (initial)");obs_properties_add_color(p,"ink_color2","Ink color 2 (toggle with pen button)");
  auto*b=obs_properties_create();auto*pres=obs_properties_add_list(b,"preset","Brush preset",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
@@ -244,28 +292,48 @@ void draw_sprite_at(gs_effect_t*e,gs_texture_t*tex,int x,int y,int sx,int sy,int
  gs_matrix_pop();
 }
 void render(void*opaque,gs_effect_t*){
- auto*d=static_cast<Source*>(opaque);QImage fresh;bool show=false,show_pen=false,show_save=false,usb=false,portrait=false;uint32_t ink_color=0;
- ConnectionState status=ConnectionState::Disconnected;PenPointer pointer;
- {std::lock_guard<std::mutex>l(d->mutex);auto now=std::chrono::steady_clock::now();show=d->show_connection;portrait=d->portrait_icons;status=d->connection;usb=d->transport==2;show_save=d->save_flash.visible(nowms());
- ink_color=d->pen_color.secondary?d->color2:d->color;
- show_pen=d->show_pen_pointer&&(status==ConnectionState::Bluetooth||status==ConnectionState::Usb)&&d->pen_pointer.visible(nowms());pointer=d->pen_pointer;
+ auto*d=static_cast<Source*>(opaque);QImage fresh;bool show_pen=false;PenPointer pointer;
+ {std::lock_guard<std::mutex>l(d->mutex);auto now=std::chrono::steady_clock::now();
+ show_pen=d->show_pen_pointer&&connected(d->connection)&&d->pen_pointer.visible(nowms());pointer=d->pen_pointer;
  if(d->change!=d->rendered&&(!d->doc.active||now-d->last_render>=std::chrono::milliseconds(30))){fresh=d->cache.render(d->doc,d->brush,d->quality,d->revision,false,d->raw_preview);if(!fresh.isNull()){d->rendered=d->change;d->last_render=now;}}}
  if(!fresh.isNull()){d->image=fresh;upload_sprite(d->tex,d->image);}
- if(show&&(!d->status_tex||status!=d->rendered_connection||usb!=d->rendered_usb||ink_color!=d->rendered_ink||portrait!=d->rendered_portrait)){
-  upload_sprite(d->status_tex,orient_overlay(status_sprite(status,usb,color_from_obs(ink_color)),portrait));
-  d->rendered_connection=status;d->rendered_usb=usb;d->rendered_ink=ink_color;d->rendered_portrait=portrait;
- }
  if(show_pen&&!d->pen_tex)upload_sprite(d->pen_tex,pen_sprite());
- if(show_save&&(!d->save_tex||portrait!=d->rendered_save_portrait)){upload_sprite(d->save_tex,orient_overlay(save_sprite(),portrait));d->rendered_save_portrait=portrait;}
  if(!d->tex)return;
  gs_effect_t*e=obs_get_base_effect(OBS_EFFECT_DEFAULT);gs_eparam_t*param=gs_effect_get_param_by_name(e,"image");gs_effect_set_texture(param,d->tex);
  gs_blend_state_push();gs_enable_blending(true);gs_blend_function_separate(GS_BLEND_ONE,GS_BLEND_INVSRCALPHA,GS_BLEND_ONE,GS_BLEND_INVSRCALPHA);
  while(gs_effect_loop(e,"Draw"))gs_draw_sprite(d->tex,0,width,height);
- if(show){auto r=status_region(portrait,int(width),int(height));draw_sprite_at(e,d->status_tex,r.x,r.y,0,0,r.w,r.h);}
- if(show_save){auto r=save_region(portrait,show,int(width),int(height));draw_sprite_at(e,d->save_tex,r.x,r.y,0,0,r.w,r.h);}
  if(show_pen){const auto r=pen_region(pointer.x,pointer.y,int(width),int(height));draw_sprite_at(e,d->pen_tex,r.x,r.y,r.sx,r.sy,r.w,r.h);}
  gs_blend_state_pop();
 }
+void init_statusbar(){
+ if(status_label)return;
+ auto*window=qobject_cast<QMainWindow*>(static_cast<QObject*>(obs_frontend_get_main_window()));
+ if(!window)return;
+ auto*bar=window->statusBar();if(!bar)return;
+ auto*label=new QLabel(bar);status_label=label;label->setObjectName("BoogieboardStatus");
+ constexpr int display_width=62,display_height=20;
+ label->setFixedSize(display_width,display_height);label->setAlignment(Qt::AlignCenter);
+ bar->addPermanentWidget(label);label->hide();
+ auto*timer=new QTimer(label);
+ // No graphics or document calls here; only the tiny snapshot and icon image.
+ QObject::connect(timer,&QTimer::timeout,label,[label,previous=UiSnapshot{},previous_dpr=0.0]() mutable{
+  auto view=statusbar_snapshot();
+  if(!view.present){label->hide();previous=view;return;}
+  double dpr=label->devicePixelRatioF();
+  if(view.present!=previous.present||view.connection!=previous.connection||view.usb!=previous.usb||
+     view.color!=previous.color||view.saved!=previous.saved||dpr!=previous_dpr){
+   auto pixels=statusbar_sprite(view.connection,view.usb,color_from_obs(view.color),view.saved);
+   auto pixmap=QPixmap::fromImage(pixels.scaled(qRound(display_width*dpr),qRound(display_height*dpr),Qt::IgnoreAspectRatio,Qt::SmoothTransformation));pixmap.setDevicePixelRatio(dpr);
+   label->setPixmap(pixmap);
+   QString connection=view.connection==ConnectionState::Bluetooth?"Bluetooth connected":view.connection==ConnectionState::Usb?"USB connected":view.connection==ConnectionState::Connecting?"Connecting":"Disconnected";
+   label->setToolTip(QString("Boogieboard: %1 | Ink: %2%3").arg(connection,color_from_obs(view.color).name(),view.saved?" | PNG saved":""));
+   previous=view;previous_dpr=dpr;
+  }
+  if(label->isHidden())label->show();
+ });
+ timer->setInterval(50);timer->start();
+}
+void destroy_statusbar(){if(status_label)delete status_label.data();status_label.clear();}
 }
 bool obs_module_load(){
  static obs_source_info info{};info.id="boogieboard_source";info.type=OBS_SOURCE_TYPE_INPUT;info.output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW|OBS_SOURCE_INTERACTION;
@@ -273,3 +341,6 @@ bool obs_module_load(){
  info.get_width=[](void*)->uint32_t{return width;};info.get_height=[](void*)->uint32_t{return height;};info.video_render=render;info.mouse_click=mouse_click;info.mouse_move=mouse_move;info.focus=focus;obs_register_source(&info);
  blog(LOG_INFO,"[Boogieboard] loaded version %s",PLUGIN_BUILD_VERSION);return true;
 }
+
+MODULE_EXPORT void obs_module_post_load(void){init_statusbar();}
+MODULE_EXPORT void obs_module_unload(void){destroy_statusbar();}

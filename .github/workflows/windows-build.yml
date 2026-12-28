@@ -67,7 +67,7 @@ jobs:
         shell: pwsh
         run: |
           $sdk = Join-Path $pwd "obs-sdk"
-          cmake -S . -B build-plugin -A x64 -DOBS_SDK_ROOT="$sdk" -DPLUGIN_BUILD_VERSION="0.1.14" -DBUILD_TESTING=ON
+          cmake -S . -B build-plugin -A x64 -DOBS_SDK_ROOT="$sdk" -DPLUGIN_BUILD_VERSION="0.1.15" -DBUILD_TESTING=ON
       - name: Build plugin and tests
         run: cmake --build build-plugin --config Release
       - name: Run unit tests
@@ -89,22 +89,22 @@ jobs:
         run: |
           choco install innosetup --yes --no-progress
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          & $iscc "/DMyAppVersion=0.1.14" installer.iss
+          & $iscc "/DMyAppVersion=0.1.15" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
-          $setup = Join-Path $pwd "installer-output/Boogieboard-Setup-v0.1.14.exe"
+          $setup = Join-Path $pwd "installer-output/Boogieboard-Setup-v0.1.15.exe"
           if (!(Test-Path $setup)) { throw "Installer not found: $setup" }
       - name: Package and verify exact deliverables
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $portablePath = Join-Path $pwd "OBS-Boogieboard-v0.1.14.zip"
+          $portablePath = Join-Path $pwd "OBS-Boogieboard-v0.1.15.zip"
           if (Test-Path $portablePath) { Remove-Item $portablePath -Force }
           [System.IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $pwd "stage"), $portablePath)
-          $setup = Join-Path $pwd "installer-output/Boogieboard-Setup-v0.1.14.exe"
-          $installerPath = Join-Path $pwd "Boogieboard-v0.1.14.zip"
+          $setup = Join-Path $pwd "installer-output/Boogieboard-Setup-v0.1.15.exe"
+          $installerPath = Join-Path $pwd "Boogieboard-v0.1.15.zip"
           if (Test-Path $installerPath) { Remove-Item $installerPath -Force }
           $installerZip = [System.IO.Compression.ZipFile]::Open($installerPath, [System.IO.Compression.ZipArchiveMode]::Create)
-          [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($installerZip, $setup, "Boogieboard-Setup-v0.1.14.exe") | Out-Null
+          [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($installerZip, $setup, "Boogieboard-Setup-v0.1.15.exe") | Out-Null
           $installerZip.Dispose()
           $portable = [System.IO.Compression.ZipFile]::OpenRead($portablePath)
           $portableEntries = @($portable.Entries | ForEach-Object { $_.FullName })
@@ -114,17 +114,17 @@ jobs:
           $installerZip = [System.IO.Compression.ZipFile]::OpenRead($installerPath)
           $installerEntries = @($installerZip.Entries | ForEach-Object { $_.FullName })
           $installerZip.Dispose()
-          if ($installerEntries.Count -ne 1 -or $installerEntries[0] -ne "Boogieboard-Setup-v0.1.14.exe") { throw "Installer ZIP contents are incorrect: $installerEntries" }
+          if ($installerEntries.Count -ne 1 -or $installerEntries[0] -ne "Boogieboard-Setup-v0.1.15.exe") { throw "Installer ZIP contents are incorrect: $installerEntries" }
       - name: Upload installer ZIP
         uses: actions/upload-artifact@v6
         with:
-          name: Boogieboard-v0.1.14
-          path: Boogieboard-v0.1.14.zip
+          name: Boogieboard-v0.1.15
+          path: Boogieboard-v0.1.15.zip
           if-no-files-found: error
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v6
         with:
-          name: OBS-Boogieboard-v0.1.14
-          path: OBS-Boogieboard-v0.1.14.zip
+          name: OBS-Boogieboard-v0.1.15
+          path: OBS-Boogieboard-v0.1.15.zip
           if-no-files-found: error
 

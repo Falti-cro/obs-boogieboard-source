@@ -32,22 +32,13 @@ int main(){
  save.record(true,1000);check(save.visible(1000)&&save.visible(1999)&&!save.visible(2000),"success icon lasts one second");
  save.record(true,3000);save.record(true,3500);check(save.visible(4499)&&!save.visible(4500),"new save extends display");
  auto disk=save_sprite();check(disk.size()==QSize(save_icon_size,save_icon_size)&&disk.pixelColor(0,0).alpha()==0&&disk.pixelColor(24,37).green()>150,"transparent floppy disk sprite");
- // Manual portrait uses the inverse of the OBS clockwise scene transform.
- auto badge=status_sprite(ConnectionState::Bluetooth,false,Qt::red);
- auto turn=orient_overlay(badge,true);
- check(turn.size()==QSize(status_height,status_width),"portrait dimensions swapped");
- check(turn.pixelColor(26,24)==QColor(Qt::red),"swatch is above Bluetooth in source");
- check(turn.transformed(QTransform().rotate(90),Qt::FastTransformation)==badge,"OBS rotation restores both symbols exactly");
- auto disk_turn=orient_overlay(disk,true);
- check(disk_turn.transformed(QTransform().rotate(90),Qt::FastTransformation)==disk,"diskette upright after OBS rotation");
- const auto a=status_region(false,2000,1376),v=status_region(true,2000,1376);
- const auto s=save_region(false,true,2000,1376),zs=save_region(true,true,2000,1376);
- check(a.x==10&&a.y==1316&&a.w==100&&a.h==52,"landscape unchanged");
- check(v.x==1940&&v.y==1266&&v.w==52&&v.h==100,"portrait stack at lower right");
- check(zs.x==1942&&zs.y==1212&&zs.y+zs.h<v.y,"diskette above swatch");
- check(1376-v.y-v.h==10&&v.x==2000-60,"status restored to lower left");
- check(1376-zs.y-zs.h==s.x&&zs.x==2000-58,"save restored after status");
- check(save_region(true,false,2000,1376).y==1318,"lone portrait save stays in lower corner");
+ // The GUI-only bar retains a blank save slot until a successful save.
+ auto idle=statusbar_sprite(ConnectionState::Bluetooth,false,Qt::red,false);
+ auto saved=statusbar_sprite(ConnectionState::Bluetooth,false,Qt::red,true);
+ check(idle.size()==saved.size()&&idle.size()==QSize(bar_icon_width,bar_icon_height),"bar width fixed");
+ check(idle.pixelColor(75,26)==QColor(Qt::red)&&saved.pixelColor(75,26)==QColor(Qt::red),"ink swatch unchanged by save");
+ check(idle.pixelColor(130,39).alpha()==0&&saved.pixelColor(130,39).green()>150,"diskette visible only on success");
+ check(idle.copy(0,0,100,52)==saved.copy(0,0,100,52),"save does not change connection and swatch");
  auto cursor=pen_sprite();check(cursor.size()==QSize(pen_size,pen_size),"pen sprite size");
  check(cursor.pixelColor(pen_tip_x,pen_tip_y).alpha()>0,"pen tip anchor");
  check(cursor.pixelColor(0,0).alpha()==0,"transparent outside pen");

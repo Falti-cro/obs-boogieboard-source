@@ -1,4 +1,4 @@
-# Boogieboard Source (experimental 0.1.14)
+# Boogieboard Source (experimental 0.1.15)
 
 Native OBS Studio input source compatible with Windows x64 / OBS 28.1.2 SDK. Add **Boogieboard** to a scene (source ID `boogieboard_source`); it renders a 2000×1376 transparent ink canvas directly (no Window Capture).
 
@@ -25,12 +25,12 @@ Additional features
 - 1×, 2× and 4× supersampling for smooth edges
 - Custom ink colours and configurable hotkeys
 - Adjustable minimum pen pressure for starting hardware strokes (default 3.5% of calibrated pressure maximum; 0 disables filtering); accepted strokes preserve very light endings
-- Save handwriting as transparent PNG; a small diskette confirms successful saves for one second in OBS (never included in PNGs)
+- Save handwriting as transparent PNG; a small diskette in the OBS status bar confirms successful saves for one second (never included in PNGs)
 - Mouse simulation with fixed pressure for testing
 - Native Bluetooth HID pen input; experimental Windows USB HID input
 - Automatic connection on source initialization and automatic retry every 3 seconds after loss (manual Disconnect disables retries until Connect)
-- Optional lower-left status symbols: Bluetooth or USB, grey/slashed disconnected, blue Bluetooth, red USB, amber connecting; circular swatch shows the active pen color. Choose Landscape or Portrait icon orientation (for a +90° clockwise rotation in OBS) so the panel appears upright in the lower-left
-- Optional live pen pointer follows contact and hover, disappearing out of range; the status symbols, swatch and pointer never appear in saved PNGs
+- Compact OBS status bar: Bluetooth or USB status, current ink color, and a one-second diskette on successful save; hidden when no Boogieboard source exists and never included in the canvas or PNGs
+- Optional live pen pointer follows contact and hover, disappearing out of range; the pointer never appears in saved PNGs
 - Separately selectable primary and secondary ink colors (press the pen button to toggle between them)
 - Automatic transparent PNG save before a physical Erase clears the digital canvas
 - Physical SAVE button saves a polished transparent PNG without clearing (one file per press)

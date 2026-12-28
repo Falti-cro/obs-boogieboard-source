@@ -4,7 +4,6 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QColor>
-#include <QTransform>
 #include <algorithm>
 #include <cmath>
 
@@ -90,25 +89,12 @@ inline QImage save_sprite(){
  p.setPen(QPen(QColor(24,62,38),2));p.drawLine(QPointF(17,31),QPointF(31,31));p.drawLine(QPointF(17,35),QPointF(31,35));
  p.end();return image;
 }
-// Portrait is for a source rotated +90 degrees clockwise in OBS. Design
-// the panel in final screen coordinates, then map its rectangle and pixels
-// back into the original landscape canvas (inverse 90-degree rotation).
-struct OverlayRegion {int x,y,w,h;};
-inline OverlayRegion inverse_portrait(OverlayRegion r,int canvas_height){
- return {r.y,canvas_height-r.x-r.w,r.h,r.w};
-}
-inline OverlayRegion status_region(bool portrait,int width,int height){
- if(portrait)return inverse_portrait({10,width-60,status_width,status_height},height);
- return {10,height-60,status_width,status_height};
-}
-inline OverlayRegion save_region(bool portrait,bool status_visible,int width,int height){
- int x=status_visible?116:10;
- if(portrait)return inverse_portrait({x,width-58,save_icon_size,save_icon_size},height);
- return {x,height-58,save_icon_size,save_icon_size};
-}
-inline QImage orient_overlay(const QImage& image,bool portrait){
- if(!portrait)return image;
- return image.transformed(QTransform().rotate(-90),Qt::FastTransformation).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+// Compact GUI-only strip. Reserve the save slot even when idle, so the
+// status bar never shifts while a page is being written or saved.
+constexpr int bar_icon_width=160,bar_icon_height=52;
+inline QImage statusbar_sprite(ConnectionState state,bool usb,const QColor& ink,bool saved){
+ QImage image(bar_icon_width,bar_icon_height,QImage::Format_RGBA8888_Premultiplied);image.fill(Qt::transparent);
+ QPainter p(&image);p.drawImage(0,0,status_sprite(state,usb,ink));if(saved)p.drawImage(106,2,save_sprite());p.end();return image;
 }
 // The vendor digitizer's RDY flag is hover/proximity. Plain HID pen reports
 // may only advertise contact. Expire stale positions if no out-of-range report
