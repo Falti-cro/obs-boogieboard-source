@@ -5,6 +5,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <string>
 enum class ConnectionState {Disconnected,Connecting,Bluetooth,Usb};
 using ConnectionCallback=std::function<void(ConnectionState)>;
 // Every worker exit, including early failure and cancellation, turns the
@@ -17,6 +18,35 @@ public:
  void connected(bool usb){notify_(usb?ConnectionState::Usb:ConnectionState::Bluetooth);}
  ConnectionRun(const ConnectionRun&)=delete;
  ConnectionRun&operator=(const ConnectionRun&)=delete;
+};
+
+// User-facing messages are based on actual session transitions, not technical
+// HID error strings. Failed retries are intentionally quiet after the first.
+struct ConnectionLog {
+ ConnectionState active=ConnectionState::Disconnected;
+ bool connected_before=false,waiting_for_input=false,unavailable_reported=false;
+ void reset(){*this=ConnectionLog{};}
+ static const char* name(ConnectionState state){return state==ConnectionState::Usb?"USB":"Bluetooth";}
+ std::string transition(ConnectionState state,bool stopping=false){
+  if(stopping){active=ConnectionState::Disconnected;waiting_for_input=false;return {};}
+  if(state==ConnectionState::Connecting)return {};
+  if(state==ConnectionState::Bluetooth||state==ConnectionState::Usb){
+   if(active==state)return {};
+   active=state;waiting_for_input=true;unavailable_reported=false;
+   std::string msg=std::string(name(state))+(connected_before?" reconnected":" connected");
+   connected_before=true;return msg;
+  }
+  if(active==ConnectionState::Bluetooth||active==ConnectionState::Usb){
+   std::string msg=std::string(name(active))+" connection lost. Reconnecting automatically...";
+   active=ConnectionState::Disconnected;waiting_for_input=false;unavailable_reported=true;return msg;
+  }
+  if(!unavailable_reported){unavailable_reported=true;return "Boogieboard not available. Retrying automatically...";}
+  return {};
+ }
+ bool ready(){
+  if(!waiting_for_input||active==ConnectionState::Disconnected)return false;
+  waiting_for_input=false;return true;
+ }
 };
 
 // An interruptible backoff, used only once an input session has ended.

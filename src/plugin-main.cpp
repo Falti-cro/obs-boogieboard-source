@@ -69,6 +69,7 @@ struct Source {
  std::string address,save_dir;double pressure_max=430,minimum_pen_pressure=.035;uint8_t last_flags=0;syncproto::PenColorToggle pen_color;syncproto::SaveButton save_button;
  BluetoothInput bluetooth;HidInput hid;int transport=0;bool verbose=false,request_capture=true;
  ConnectionState connection=ConnectionState::Disconnected,rendered_connection=ConnectionState::Disconnected;
+ ConnectionLog connection_log;bool stopping_hardware=false;
  bool show_connection=true,show_pen_pointer=false,rendered_usb=false,portrait_icons=false,rendered_portrait=false,rendered_save_portrait=false;
  uint32_t rendered_ink=0;PenPointer pen_pointer;SaveFlash save_flash;
  gs_texture_t*tex=nullptr,*status_tex=nullptr,*pen_tex=nullptr,*save_tex=nullptr;QImage image;
@@ -109,7 +110,7 @@ bool save_image(const QImage&out,QString dir,SaveReason kind=SaveReason::Manual)
  if(!file.open(QIODevice::WriteOnly)||!out.save(&file,"PNG")||!file.commit()){
    blog(LOG_WARNING,"[Boogieboard] %s: Save PNG failed: %s (%s)%s",reason,path.toUtf8().constData(),file.errorString().toUtf8().constData(),retained);return false;
  }
- blog(LOG_INFO,"[Boogieboard] %s: %s",kind==SaveReason::BeforeErase?"Page automatically saved before erase":kind==SaveReason::BoardButton?"Page saved by board SAVE button":"PNG saved",path.toUtf8().constData());return true;
+ blog(LOG_INFO,"[Boogieboard] %s: %s",kind==SaveReason::BeforeErase?"Page automatically saved before erase":kind==SaveReason::BoardButton?"Page saved by board SAVE button":"PNG saved",QFileInfo(path).fileName().toUtf8().constData());return true;
 }
 void notify_saved(Source*d,bool success){
  if(!success)return;std::lock_guard<std::mutex>l(d->mutex);d->save_flash.record(true,nowms());
@@ -127,6 +128,10 @@ void act(Source*d,Action a){
 }
 void hotkey(void*data,obs_hotkey_id,obs_hotkey_t*,bool pressed){if(pressed){auto*p=static_cast<std::pair<Source*,Action>*>(data);act(p->first,p->second);}}
 void start_hardware(Source*d);
+void stop_hardware(Source*d){
+ {std::lock_guard<std::mutex>l(d->mutex);d->stopping_hardware=true;}
+ d->bluetooth.stop();d->hid.stop();
+}
 void*create(obs_data_t*s,obs_source_t*source){
  auto*d=new Source(source);update(d,s);
  const char* names[]={"black","red","green","blue","white","save","clear"};
@@ -135,7 +140,7 @@ void*create(obs_data_t*s,obs_source_t*source){
  start_hardware(d); // Connect asynchronously on every source initialization.
  return d;
 }
-void destroy(void*opaque){auto*d=static_cast<Source*>(opaque);for(auto h:d->hotkeys)if(h!=OBS_INVALID_HOTKEY_ID)obs_hotkey_unregister(h);d->bluetooth.stop();d->hid.stop();obs_enter_graphics();if(d->tex)gs_texture_destroy(d->tex);if(d->status_tex)gs_texture_destroy(d->status_tex);if(d->pen_tex)gs_texture_destroy(d->pen_tex);if(d->save_tex)gs_texture_destroy(d->save_tex);obs_leave_graphics();delete d;}
+void destroy(void*opaque){auto*d=static_cast<Source*>(opaque);for(auto h:d->hotkeys)if(h!=OBS_INVALID_HOTKEY_ID)obs_hotkey_unregister(h);stop_hardware(d);obs_enter_graphics();if(d->tex)gs_texture_destroy(d->tex);if(d->status_tex)gs_texture_destroy(d->status_tex);if(d->pen_tex)gs_texture_destroy(d->pen_tex);if(d->save_tex)gs_texture_destroy(d->save_tex);obs_leave_graphics();delete d;}
 // Hardware erase-completed is received only after the physical LCD cleared.
  // The digital strokes still exist: capture the exact transparent image first,
  // write it atomically, and clear only after the save has succeeded. Repeated
@@ -145,6 +150,7 @@ void receive_sample(Source*d,const ink::Sample&s,uint8_t flags){
  QImage snapshot;QString dir;uint64_t change=0;bool mirror=false,board_save=false;
  {
   std::lock_guard<std::mutex>l(d->mutex);
+  if(!d->stopping_hardware&&d->connection_log.ready())blog(LOG_INFO,"[Boogieboard] Ready to write");
   d->pen_pointer.update(s.x,s.y,s.down,flags,nowms());
   const bool erase=syncproto::erase_completed_edge(d->last_flags,flags);d->last_flags=flags;
   const bool save_pressed=d->save_button.update(flags);
@@ -173,11 +179,13 @@ void receive(Source*d,syncproto::Report r){
 }
 void receive_hid(Source*d,ink::Sample s,uint8_t flags){receive_sample(d,s,flags);}
 void start_hardware(Source*d){std::string address;int transport;bool verbose,request_capture;double pressure_max;
- d->bluetooth.stop();d->hid.stop();{std::lock_guard<std::mutex>l(d->mutex);address=d->address;d->last_flags=0;d->pen_color.reconnect();d->save_button.reconnect();d->connection=ConnectionState::Connecting;d->pen_pointer.reset();transport=d->transport;verbose=d->verbose;request_capture=d->request_capture;pressure_max=d->pressure_max;
+ stop_hardware(d);{std::lock_guard<std::mutex>l(d->mutex);d->stopping_hardware=false;d->connection_log.reset();address=d->address;d->last_flags=0;d->pen_color.reconnect();d->save_button.reconnect();d->connection=ConnectionState::Connecting;d->pen_pointer.reset();transport=d->transport;verbose=d->verbose;request_capture=d->request_capture;pressure_max=d->pressure_max;
  if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}
- auto log=[](std::string m){blog(LOG_INFO,"[Boogieboard] %s",m.c_str());};
- if(verbose)blog(LOG_INFO,"[Boogieboard] Starting input transport=%d verbose=%d optional_capture=%d",transport,verbose,request_capture);else blog(LOG_INFO,"[Boogieboard] Connecting %s",transport==0?"Bluetooth HID":transport==1?"Bluetooth RFCOMM":"USB HID");
+ auto log=[d](std::string m){bool verbose_now;{std::lock_guard<std::mutex>l(d->mutex);verbose_now=d->verbose;}if(verbose_now)blog(LOG_INFO,"[Boogieboard] %s",m.c_str());};
+ blog(LOG_INFO,"[Boogieboard] Connecting via %s",transport==2?"USB":"Bluetooth");
+ if(verbose)blog(LOG_INFO,"[Boogieboard] Starting input transport=%d verbose=%d optional_capture=%d",transport,verbose,request_capture);
  auto connection=[d](ConnectionState state){std::lock_guard<std::mutex>l(d->mutex);d->connection=state;d->pen_pointer.reset();
+  auto message=d->connection_log.transition(state,d->stopping_hardware);if(!message.empty())blog(LOG_INFO,"[Boogieboard] %s",message.c_str());
   if(state==ConnectionState::Disconnected){if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;}
   if(state==ConnectionState::Bluetooth||state==ConnectionState::Usb){d->last_flags=0;d->pen_color.reconnect();d->save_button.reconnect();}
  };
@@ -185,7 +193,7 @@ void start_hardware(Source*d){std::string address;int transport;bool verbose,req
  else d->hid.start(transport==2,verbose,request_capture,pressure_max,[d](ink::Sample s,uint8_t f){receive_hid(d,s,f);},log,connection);
 }
 bool connect_clicked(obs_properties_t*,obs_property_t*,void*opaque){if(opaque)start_hardware(static_cast<Source*>(opaque));return false;}
-bool disconnect_clicked(obs_properties_t*,obs_property_t*,void*opaque){auto*d=static_cast<Source*>(opaque);if(!d)return false;d->bluetooth.stop();d->hid.stop();std::lock_guard<std::mutex>l(d->mutex);d->connection=ConnectionState::Disconnected;d->pen_pointer.reset();if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;return false;}
+bool disconnect_clicked(obs_properties_t*,obs_property_t*,void*opaque){auto*d=static_cast<Source*>(opaque);if(!d)return false;stop_hardware(d);std::lock_guard<std::mutex>l(d->mutex);d->connection=ConnectionState::Disconnected;d->pen_pointer.reset();if(d->doc.end(ink::Origin::Bluetooth)||d->doc.end(ink::Origin::Usb))++d->change;blog(LOG_INFO,"[Boogieboard] Disconnected. Automatic reconnect stopped.");return false;}
 bool clear_clicked(obs_properties_t*,obs_property_t*,void*opaque){if(opaque)act(static_cast<Source*>(opaque),Action::Clear);return false;}
 bool save_clicked(obs_properties_t*,obs_property_t*,void*opaque){if(opaque)act(static_cast<Source*>(opaque),Action::Save);return false;}
 bool preset_clicked(obs_properties_t*,obs_property_t*,void*opaque){
@@ -260,7 +268,8 @@ void render(void*opaque,gs_effect_t*){
 }
 }
 bool obs_module_load(){
- static obs_source_info info{};info.id="falti_boogieboard_source";info.type=OBS_SOURCE_TYPE_INPUT;info.output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW|OBS_SOURCE_INTERACTION;
+ static obs_source_info info{};info.id="boogieboard_source";info.type=OBS_SOURCE_TYPE_INPUT;info.output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW|OBS_SOURCE_INTERACTION;
  info.get_name=[](void*)->const char*{return "Boogieboard";};info.create=create;info.destroy=destroy;info.update=update;info.get_defaults=defaults;info.get_properties=properties;
- info.get_width=[](void*)->uint32_t{return width;};info.get_height=[](void*)->uint32_t{return height;};info.video_render=render;info.mouse_click=mouse_click;info.mouse_move=mouse_move;info.focus=focus;obs_register_source(&info);blog(LOG_INFO,"[Boogieboard] loaded version %s",PLUGIN_BUILD_VERSION);return true;
+ info.get_width=[](void*)->uint32_t{return width;};info.get_height=[](void*)->uint32_t{return height;};info.video_render=render;info.mouse_click=mouse_click;info.mouse_move=mouse_move;info.focus=focus;obs_register_source(&info);
+ blog(LOG_INFO,"[Boogieboard] loaded version %s",PLUGIN_BUILD_VERSION);return true;
 }

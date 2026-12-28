@@ -80,6 +80,19 @@ int main(){
  auto dot=ink::outline({{100,100,.5,1}},ink::Brush{});check(dot.caps.size()==1&&dot.caps.front().rx>0,"single dot visible");
  auto detail=ink::detail_for({{0,0,.4,0},{80,0,.4,80}});check(detail.factor==1&&detail.spacing==ink::step&&!detail.stamp,"normal strokes retain original spatial scale");
  d.clear();check(d.strokes.empty()&&!d.active&&d.count==0,"clear");
+ ConnectionLog logs;
+ check(logs.transition(ConnectionState::Connecting).empty(),"start does not spam retry messages");
+ check(logs.transition(ConnectionState::Disconnected)=="Boogieboard not available. Retrying automatically...","first unavailable is readable");
+ check(logs.transition(ConnectionState::Connecting).empty()&&logs.transition(ConnectionState::Disconnected).empty(),"failed retries quiet");
+ check(logs.transition(ConnectionState::Bluetooth)=="Bluetooth connected","initial connect");
+ check(logs.ready()&&!logs.ready(),"ready only once per connection");
+ check(logs.transition(ConnectionState::Disconnected)=="Bluetooth connection lost. Reconnecting automatically...","connection lost once");
+ check(!logs.ready()&&logs.transition(ConnectionState::Connecting).empty()&&logs.transition(ConnectionState::Disconnected).empty(),"loss retry quiet");
+ check(logs.transition(ConnectionState::Bluetooth)=="Bluetooth reconnected"&&logs.ready(),"automatic reconnect and ready");
+ check(logs.transition(ConnectionState::Disconnected,true).empty()&&!logs.ready(),"manual stop not called a loss");
+ logs.reset();
+ check(logs.transition(ConnectionState::Usb)=="USB connected","USB uses human readable transport");
+ check(logs.transition(ConnectionState::Disconnected)=="USB connection lost. Reconnecting automatically...","USB loss");
  // Retry failed, then successful, then failed sessions. Never retry a manual stop.
  std::atomic<bool> stop{false};RetryWait retry;int attempts=0;std::vector<bool> quiet;
  reconnect_until_stopped(stop,retry,[&](bool q,bool&connected){
