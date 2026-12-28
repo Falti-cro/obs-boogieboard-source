@@ -62,7 +62,37 @@ void HidInput::start(bool usb,bool verbose,bool request_capture,double pressure_
     auto&c=d->caps;if(verbose)status("HID caps page="+numhex(c.UsagePage)+" usage="+numhex(c.Usage)+" input="+std::to_string(c.InputReportByteLength)+" output="+std::to_string(c.OutputReportByteLength)+" feature="+std::to_string(c.FeatureReportByteLength)+" valueCaps="+std::to_string(c.NumberInputValueCaps)+" buttonCaps="+std::to_string(c.NumberInputButtonCaps));
     USHORT n=c.NumberInputValueCaps;d->values.resize(n);if(n&&HidP_GetValueCaps(HidP_Input,d->values.data(),&n,d->prep)==HIDP_STATUS_SUCCESS){d->values.resize(n);if(verbose)for(auto&v:d->values)status("HID input value id="+std::to_string(v.ReportID)+" page="+numhex(v.UsagePage)+" usage="+numhex(v.IsRange?v.Range.UsageMin:v.NotRange.Usage)+" logical="+std::to_string(v.LogicalMin)+".."+std::to_string(v.LogicalMax)+" bits="+std::to_string(v.BitSize));}else d->values.clear();
     n=c.NumberInputButtonCaps;d->buttons.resize(n);if(n&&HidP_GetButtonCaps(HidP_Input,d->buttons.data(),&n,d->prep)==HIDP_STATUS_SUCCESS){d->buttons.resize(n);if(verbose)for(auto&v:d->buttons)status("HID input button id="+std::to_string(v.ReportID)+" page="+numhex(v.UsagePage)+" usage="+numhex(v.IsRange?v.Range.UsageMin:v.NotRange.Usage));}else d->buttons.clear();
-    n=c.NumberFeatureValueCaps;std::vector<HIDP_VALUE_CAPS> features(n);if(n&&HidP_GetValueCaps(HidP_Feature,features.data(),&n,d->prep)==HIDP_STATUS_SUCCESS){features.resize(n);for(auto&v:features){if(verbose)status("HID feature value report id="+std::to_string(v.ReportID)+" usage page="+numhex(v.UsagePage));if(v.ReportID==5)d->feature5=true;}}
+    std::array<bool,256> advertised_features{};
+    n=c.NumberFeatureValueCaps;std::vector<HIDP_VALUE_CAPS> features(n);if(n&&HidP_GetValueCaps(HidP_Feature,features.data(),&n,d->prep)==HIDP_STATUS_SUCCESS){
+      features.resize(n);
+      for(auto&v:features){
+        advertised_features[v.ReportID]=true;
+        if(verbose)status("HID feature descriptor type=0x03 id="+numhex(v.ReportID)+" usage page="+numhex(v.UsagePage)+" usage="+numhex(v.IsRange?v.Range.UsageMin:v.NotRange.Usage)+" logical="+std::to_string(v.LogicalMin)+".."+std::to_string(v.LogicalMax)+" physical="+std::to_string(v.PhysicalMin)+".."+std::to_string(v.PhysicalMax)+" bitSize="+std::to_string(v.BitSize)+" count="+std::to_string(v.ReportCount));
+        if(v.ReportID==5)d->feature5=true;
+      }
+    }
+    // Diagnostic only: inspect feature button descriptors too, then GET one
+    // of each distinct report ID advertised by this collection. Never write
+    // any unknown report or guess a battery value. Input reports continue to
+    // appear in the existing verbose live stream.
+    if(verbose&&c.FeatureReportByteLength>0&&c.FeatureReportByteLength<=4096){
+      n=c.NumberFeatureButtonCaps;std::vector<HIDP_BUTTON_CAPS> feature_buttons(n);
+      if(n&&HidP_GetButtonCaps(HidP_Feature,feature_buttons.data(),&n,d->prep)==HIDP_STATUS_SUCCESS){
+        feature_buttons.resize(n);
+        for(auto&v:feature_buttons){advertised_features[v.ReportID]=true;status("HID feature button type=0x03 id="+numhex(v.ReportID)+" usage page="+numhex(v.UsagePage)+" usage="+numhex(v.IsRange?v.Range.UsageMin:v.NotRange.Usage));}
+      }
+      status("HID GET_REPORT feature diagnostics (read-only; descriptor buffer length="+std::to_string(c.FeatureReportByteLength)+")");
+      for(int rid=0;rid<256&&!stop_;++rid){
+        if(!advertised_features[rid])continue;
+        std::vector<uint8_t> report(c.FeatureReportByteLength,0);report[0]=uint8_t(rid);
+        const std::string prefix="HID GET_REPORT type=0x03 (Feature) id="+numhex(rid)+" buffer_len="+std::to_string(report.size());
+        status(prefix+" requesting");
+        BOOL got=HidD_GetFeature(d->h,report.data(),ULONG(report.size()));DWORD err=got?0:GetLastError();
+        if(got)status(prefix+" bytes="+hex(report.data(),report.size()));
+        else status(prefix+" failed Windows error "+std::to_string(err));
+      }
+      status("HID feature diagnostics complete");
+    }
     if(request_capture&&d->feature5&&c.UsagePage>=0xff00&&c.FeatureReportByteLength>=4){
       // Original Windows VDC uses four-byte mode reports, not the USB Linux command.
       uint8_t prior[4]{5,0,0,0};BOOL got=HidD_GetFeature(d->h,prior,4);
