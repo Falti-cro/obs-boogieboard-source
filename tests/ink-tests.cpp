@@ -97,6 +97,11 @@ int main(){
  // OBEX diagnostics only emit CONNECT, capability GET and DISCONNECT.
  auto obc=obexdiag::connect_packet();
  check(obc.size()==26&&obc[0]==0x80&&obc[2]==26&&obc[7]==0x46,"FTP target connect packet");
+ auto obd=obexdiag::connect_packet(false);
+ check(obd==obexdiag::Bytes{0x80,0,7,0x10,0,0x0f,0xff},"default OBEX connect no target");
+ auto obempty=obexdiag::capability_get(0x12345678,false,true);
+ check(obempty[8]==0x01&&obempty[9]==0&&obempty[10]==3&&obempty[11]==0x42,"empty Name fallback, precise capability type");
+ check(obexdiag::capability_get(std::nullopt)[3]==0x42,"default capability GET has no connection ID");
  auto obg=obexdiag::capability_get(0x12345678);
  check(obg[0]==0x83&&obg[3]==0xcb&&obexdiag::be32(obg.data()+4)==0x12345678&&obg[8]==0x42,"capability GET type header and ID");
  check(obg.back()==0&&obexdiag::be16(obg.data()+1)==obg.size(),"capability type NUL and packet length");

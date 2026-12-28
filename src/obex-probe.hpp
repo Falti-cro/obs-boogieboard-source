@@ -15,14 +15,14 @@ inline void finish(Bytes&b){b[1]=uint8_t(b.size()>>8);b[2]=uint8_t(b.size());}
 inline void header(Bytes&b,uint8_t id,const uint8_t*p,size_t n){b.push_back(id);put16(b,uint16_t(n+3));b.insert(b.end(),p,p+n);}
 inline void connection_header(Bytes&b,std::optional<uint32_t> id){if(id){b.push_back(0xcb);put32(b,*id);}}
 // Standard OBEX FTP target as published in the Sync manufacturer's SDK.
-inline Bytes connect_packet(){
+inline Bytes connect_packet(bool ftp_target=true){
  const uint8_t target[]={0xf9,0xec,0x7b,0xc4,0x95,0x3c,0x11,0xd2,0x98,0x4e,0x52,0x54,0x00,0xdc,0x9e,0x09};
- Bytes b{0x80,0,0,0x10,0x00,0x0f,0xff};header(b,0x46,target,sizeof(target));finish(b);return b;
+ Bytes b{0x80,0,0,0x10,0x00,0x0f,0xff};if(ftp_target)header(b,0x46,target,sizeof(target));finish(b);return b;
 }
-inline Bytes capability_get(std::optional<uint32_t> id,bool continuation=false){
+inline Bytes capability_get(std::optional<uint32_t> id,bool continuation=false,bool empty_name=false){
  Bytes b{0x83,0,0};connection_header(b,id);
  // Read ONLY the capability object, never request a file name or folder.
- if(!continuation){const char type[]="x-obex/capability";header(b,0x42,reinterpret_cast<const uint8_t*>(type),sizeof(type));}
+ if(!continuation){if(empty_name){b.push_back(0x01);put16(b,3);}const char type[]="x-obex/capability";header(b,0x42,reinterpret_cast<const uint8_t*>(type),sizeof(type));}
  finish(b);return b;
 }
 inline Bytes disconnect_packet(std::optional<uint32_t> id){Bytes b{0x81,0,0};connection_header(b,id);finish(b);return b;}
