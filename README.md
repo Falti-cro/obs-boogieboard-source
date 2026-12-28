@@ -1,4 +1,4 @@
-# Boogieboard Source (experimental 0.1.12)
+# Boogieboard Source (experimental 0.1.13)
 
 Native OBS Studio input source compatible with Windows x64 / OBS 28.1.2 SDK. Add **Boogieboard** to a scene; it renders a 2000×1376 transparent ink canvas directly (no Window Capture).
 
@@ -26,7 +26,7 @@ Additional features
 - Custom ink colours and configurable hotkeys
 - Adjustable minimum pen pressure for starting hardware strokes (default 3.5% of calibrated pressure maximum; 0 disables filtering); accepted strokes preserve very light endings
 - Save handwriting as transparent PNG; a small diskette confirms successful saves for one second in OBS (never included in PNGs)
-- Mouse simulation with nine pressure levels for experimentation
+- Mouse simulation with fixed pressure for testing
 - Native Bluetooth HID pen input; experimental Windows USB HID input
 - Automatic connection on source initialization and automatic retry every 3 seconds after loss (manual Disconnect disables retries until Connect)
 - Optional lower-left status symbols: Bluetooth or USB, grey/slashed disconnected, blue Bluetooth, red USB, amber connecting; circular swatch shows the active pen color. Choose Landscape or Portrait icon orientation (for a +90° clockwise rotation in OBS) so the panel appears upright in the lower-left
@@ -37,7 +37,7 @@ Additional features
 The goal: make natural handwriting look great in OBS, in real time, without unnecessary distractions.
 
 ## Test with mouse
-Right-click the source → Interact. Draw with the left mouse button; set mouse pressure in source properties. Use OBS Settings → Hotkeys for source-specific ink colors, Save PNG and Clear. Mouse and hardware input share the same calligraphy engine. Use the Raw view switch to compare straight, pressure-sensitive raw strokes against polished calligraphy; saved PNGs always use the selected polished brush. Adaptive smoothing and swept elliptical nib footprints preserve tiny marks and loops; the default 4× quality resolves at pen-up and export, with 2× while drawing.
+Right-click the source → Interact. Draw with the left mouse button at a fixed test pressure. Use OBS Settings → Hotkeys for source-specific ink colors, Save PNG and Clear. Mouse and hardware input share the same calligraphy engine. Use the Raw view switch to compare straight, pressure-sensitive raw strokes against polished calligraphy; saved PNGs always use the selected polished brush. Adaptive smoothing and swept elliptical nib footprints preserve tiny marks and loops; the default 4× quality resolves at pen-up and export, with 2× while drawing.
 
 ## Bluetooth and USB
 Pair Boogie Board Sync with Windows first and fully exit VDC (including the tray). The source attempts a hardware connection automatically on initialization and retries every three seconds after a failed or lost connection. Manual Disconnect stops retries until Connect is clicked. Select Bluetooth HID (the validated Windows path) or experimental USB HID, and use Connect hardware to retry after changing transport or calibration. Enable verbose logging only for diagnostic tests. The optional RFCOMM transport remains experimental. Press the hardware pen's side button once while in digitizer range to select Color 2; press again to return to Color 1. Physical ERASE automatically saves a nonempty digital canvas to the configured PNG folder before clearing; when saving fails, the digital ink is retained. The mirror checkbox controls clearing, not whether ERASE saves. The physical SAVE button writes a PNG to the same folder and leaves the digital canvas intact. Manual Save PNG and Clear remain distinct actions.
