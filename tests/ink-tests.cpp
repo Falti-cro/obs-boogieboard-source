@@ -18,6 +18,10 @@ int main(){
  b.aspect=.15;b.nib=0;auto horiz=ink::outline({{100,100,.9,1},{500,100,.9,100}},b);auto vert=ink::outline({{100,100,.9,1},{100,500,.9,100}},b);check(ink::norm(vert.left[100]-vert.right[100])>3*ink::norm(horiz.left[100]-horiz.right[100]),"calligraphy direction");
  uint8_t u[]={1,0xec,7,0xe4,10,178,0,5};syncproto::Report h{};check(syncproto::usb_report(u,8,h),"usb adapter report");check(h.x==2028&&h.y==2788,"usb coordinates");
  uint8_t w[]={3,0xec,7,0xe4,10,0x55,0xfc,5};check(syncproto::windows_hid_report(w,8,false,h)&&h.x==2028&&h.y==2788&&h.pressure==85&&h.flags==5,"Windows vendor capture report 3 with 10-bit pressure");check(!syncproto::windows_hid_report(u,8,false,h),"Bluetooth rejects report 1");check(syncproto::windows_hid_report(u,8,true,h),"USB retains report 1");check(syncproto::windows_mode(4)==std::array<uint8_t,4>{5,5,0,4},"Windows live capture feature bytes");
+ check(syncproto::windows_usb_mode(4,7)==std::vector<uint8_t>{5,5,0,4,0,0,0},"USB padded capture mode exact physical test bytes");
+ check(syncproto::windows_usb_mode(4,3).empty()&&syncproto::windows_usb_mode(4,4097).empty(),"USB feature length guard");
+ check(syncproto::windows_usb_mode_readback({5,5,0,1,0,0,0})&&syncproto::windows_usb_mode_readback({5,5,0,4,0,0,0})&&syncproto::windows_usb_mode_readback({5,5,0,5,0,0,0}),"USB mode confirmation");
+ check(!syncproto::windows_usb_mode_readback({5,0,0,4,0,0,0})&&!syncproto::windows_usb_mode_readback({5,5,0}),"Reject malformed USB mode readback");
  check(!syncproto::erase_completed_edge(0,0x80)&&syncproto::erase_completed_edge(0x80,0xa0)&&!syncproto::erase_completed_edge(0xa0,0xa0)&&syncproto::erase_completed_edge(0,0x20),"physical erase saves once on completed edge, even if press missing");
  check(syncproto::pen_button_pressed(0x7)&&syncproto::pen_button_pressed(0x6)&&!syncproto::pen_button_pressed(5),"barrel switch independent of tip");
  syncproto::SaveButton button;

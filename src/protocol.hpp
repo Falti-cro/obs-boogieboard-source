@@ -58,11 +58,16 @@ public:
   }
  }
 };
-// USB HID adapter placeholder: raw report ID + 7 byte capture payload. Kept
-// independent of Windows transport; no USB feature commands are sent yet.
 // Windows VDC live vendor HID report 3, 10-bit pressure and seven-byte payload.
 // Some Linux USB firmwares use report 1; retain that USB-only fallback.
 inline std::array<uint8_t,4> windows_mode(uint8_t m){return {5,5,0,m};}
+// Windows USB HIDClass requires FeatureReportByteLength (7 on the Sync),
+// including the report ID and trailing zero padding. Keep Bluetooth's
+// existing four-byte feature path unchanged.
+inline std::vector<uint8_t> windows_usb_mode(uint8_t m,size_t len){
+ if(len<4||len>4096)return {};std::vector<uint8_t> report(len,0);auto mode=windows_mode(m);std::copy(mode.begin(),mode.end(),report.begin());return report;
+}
+inline bool windows_usb_mode_readback(const std::vector<uint8_t>&r){return r.size()>=4&&r[0]==5&&r[1]==5&&r[2]==0&&(r[3]==1||r[3]==3||r[3]==4||r[3]==5);}
 inline bool windows_hid_report(const uint8_t*p,size_t n,bool usb,Report&out){
  if(n!=8||(p[0]!=3&&!(usb&&p[0]==1)))return false;
  out=payload(p+1);if(p[0]==3)out.pressure&=0x03ff;return true;

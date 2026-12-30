@@ -71,6 +71,31 @@ void HidInput::start(bool usb,bool verbose,bool request_capture,double pressure_
         if(v.ReportID==5)d->feature5=true;
       }
     }
+    // USB capture has to be initialized before any optional diagnostic report,
+    // especially report 8, which can fail on the USB firmware.
+    if(usb&&request_capture&&d->feature5&&c.UsagePage>=0xff00&&c.FeatureReportByteLength>=4&&c.FeatureReportByteLength<=4096){
+      std::vector<uint8_t> prior(c.FeatureReportByteLength,0);prior[0]=5;
+      BOOL got=HidD_GetFeature(d->h,prior.data(),ULONG(prior.size()));DWORD err=got?0:GetLastError();
+      if(!got)status("USB capture mode read failed "+std::to_string(err));
+      else if(!syncproto::windows_usb_mode_readback(prior)){status("USB capture: unexpected mode report "+hex(prior.data(),prior.size())+"; not changing mode");}
+      else{
+        if(verbose)status("USB current mode report "+hex(prior.data(),prior.size()));
+        if(prior[3]==4){if(verbose)status("USB capture mode already active");}
+        else {
+          auto report=syncproto::windows_usb_mode(4,c.FeatureReportByteLength);
+          if(verbose)status("USB live capture feature report "+hex(report.data(),report.size()));
+          BOOL ok=HidD_SetFeature(d->h,report.data(),ULONG(report.size()));DWORD set_err=ok?0:GetLastError();
+          if(!ok)status("USB live capture request failed "+std::to_string(set_err));
+          else {
+            std::vector<uint8_t> actual(c.FeatureReportByteLength,0);actual[0]=5;
+            BOOL verified=HidD_GetFeature(d->h,actual.data(),ULONG(actual.size()));DWORD read_err=verified?0:GetLastError();
+            if(!verified)status("USB capture mode readback failed "+std::to_string(read_err));
+            else if(!syncproto::windows_usb_mode_readback(actual)||actual[3]!=4)status("USB capture mode not confirmed: "+hex(actual.data(),actual.size()));
+            else if(verbose)status("USB capture mode confirmed: "+hex(actual.data(),actual.size()));
+          }
+        }
+      }
+    }
     // Diagnostic only: inspect feature button descriptors too, then GET one
     // of each distinct report ID advertised by this collection. Never write
     // any unknown report or guess a battery value. Input reports continue to
@@ -84,6 +109,7 @@ void HidInput::start(bool usb,bool verbose,bool request_capture,double pressure_
       status("HID GET_REPORT feature diagnostics (read-only; descriptor buffer length="+std::to_string(c.FeatureReportByteLength)+")");
       for(int rid=0;rid<256&&!stop_;++rid){
         if(!advertised_features[rid])continue;
+        if(usb&&rid==8){status("USB GET_REPORT id=0x8 skipped (unsupported by tested firmware)");continue;}
         std::vector<uint8_t> report(c.FeatureReportByteLength,0);report[0]=uint8_t(rid);
         const std::string prefix="HID GET_REPORT type=0x03 (Feature) id="+numhex(rid)+" buffer_len="+std::to_string(report.size());
         status(prefix+" requesting");
@@ -93,7 +119,7 @@ void HidInput::start(bool usb,bool verbose,bool request_capture,double pressure_
       }
       status("HID feature diagnostics complete");
     }
-    if(request_capture&&d->feature5&&c.UsagePage>=0xff00&&c.FeatureReportByteLength>=4){
+    if(!usb&&request_capture&&d->feature5&&c.UsagePage>=0xff00&&c.FeatureReportByteLength>=4){
       // Original Windows VDC uses four-byte mode reports, not the USB Linux command.
       uint8_t prior[4]{5,0,0,0};BOOL got=HidD_GetFeature(d->h,prior,4);
       if(verbose)status(got?"HID current mode report "+hex(prior,4):"HID get mode failed "+std::to_string(GetLastError()));
